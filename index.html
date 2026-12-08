@@ -452,6 +452,9 @@ const CHEFIA = [...LIDER, 'diretor'];
    Mesma ideia da REV. de um projeto: a data e o que mudou, visivel no
    cabecalho. Entrada nova vai SEMPRE no topo; REV e' a primeira.           */
 const REVISOES = [
+  ['2026.12.08', 'Negativa em lote dos dias de almoço não registrado, por pessoa, conferindo a lista antes de gravar'],
+  ['2026.12.03', 'Sobreaviso: sábado, domingo e feriado passam a abater toda hora trabalhada. Quem mais aparece na foto da batida, e filtro por sinal na Auditoria'],
+  ['2026.11.28', 'Não autorizar HE já feita, espelhada no Quark como não aprovada, e cancelar decisão'],
   ['2026.11.23', 'Motivo escrito quando falta o local da batida, e aviso ao listar todas as batidas'],
   ['2026.11.22', 'Foto sem pessoa como desvio (afirmado por quem revisa), filtro por colaborador e dossiê individual'],
   ['2026.11.21b', 'Sinalização de foto por rosto (tamanho, corte) e fundo escuro; observação escrita na notificação'],
@@ -1015,13 +1018,16 @@ async function salvarGrupo(id, nome, el, pessoas){
 async function detalhe(p){
   modal('<div class="loading">Carregando…</div>');
   try {
-    const [dias, auts, acs] = await Promise.all([
+    const podeAut = LIDER.includes(S.eu.papel);
+    const [dias, auts, acs, semAlm] = await Promise.all([
       rpc('he_dias', {p_token:S.token, p_pessoa:p.pessoa_id, p_mes:mesData()}),
       rpc('he_autorizacoes', {p_token:S.token, p_escopo:'equipe', p_mes:mesData()}),
-      rpc('he_acionamentos', {p_token:S.token, p_pessoa:p.pessoa_id, p_mes:mesData()})
+      rpc('he_acionamentos', {p_token:S.token, p_pessoa:p.pessoa_id, p_mes:mesData()}),
+      /* _28: dias de almoço não registrado, para o botão do lote. Só quem pode
+         negar precisa da lista, então quem não é líder nem gasta a chamada. */
+      podeAut ? rpc('he_dias_sem_almoco', {p_token:S.token, p_pessoa:p.pessoa_id, p_mes:mesData()}) : []
     ]);
     const minhas = auts.filter(a => a.pessoa_id === p.pessoa_id);
-    const podeAut = LIDER.includes(S.eu.papel);
     const ev = dias.filter(d => diaRelevante(d) || /interst/i.test(d.observacao||''));
     const fmtDH = t => t.slice(8,10)+'/'+t.slice(5,7)+' '+t.slice(11,16);
     /* mesma conta da tag "Sem autorização" do diaHTML: HE apurada, fora do que
@@ -1037,6 +1043,7 @@ async function detalhe(p){
       <p class="sub">HE feitas: <b>${hm(p.he50+p.he75+p.he100)}</b> · folga gerada ${hm(p.normalizado)} · compensado ${hm(p.compensado)} · saldo de folga <b>${hm(p.saldo)}</b></p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
         ${podeAut?'<button class="btn p s" id="b-aut">+ Autorizar HE</button><button class="btn no s" id="b-nao">+ Não autorizar HE</button><button class="btn s" id="b-acn">+ Acionamento de sobreaviso</button>':''}
+        ${podeAut&&semAlm.length?`<button class="btn no s" id="b-alm">Almoço não registrado (${semAlm.length})</button>`:''}
         <button class="btn s" id="b-imp">Imprimir relatório do mês</button></div>
       <h3 style="margin-top:10px">Dias com HE ou compensação</h3>
       ${dias.some(d=>d.aud_tol)?`<div class="note" style="background:#EFE3FA;color:#5B2A86">⚠ ${dias.filter(d=>d.aud_tol).length} dia(s) dentro da tolerância de ponto em que o Quark apontou HE (${hm(dias.reduce((s,d)=>s+(d.aud_tol||0),0))}). Peça ao RH para auditar no Quark. Até lá, essas horas seguem contando como estão no ponto.</div>`:''}
@@ -1063,6 +1070,7 @@ async function detalhe(p){
       $('b-aut').onclick = () => formHE(p, {volta:true});
       $('b-nao').onclick = () => formHE(p, {volta:true, negar:true});
       $('b-acn').onclick = () => formAcion(p);
+      if (semAlm.length) $('b-alm').onclick = () => formAlmoco(p, semAlm);
       document.querySelectorAll('[data-dok]').forEach(b => b.onclick = () => formHE(p, {volta:true, data:b.dataset.dok}));
       document.querySelectorAll('[data-dno]').forEach(b => b.onclick = () => formHE(p, {volta:true, negar:true, data:b.dataset.dno}));
       document.querySelectorAll('[data-dcx]').forEach(b => b.onclick = async () => {
@@ -1083,6 +1091,67 @@ async function detalhe(p){
       catch(e){ msg('d-m', e.message); }
     });
   } catch(e){ modal(`<div class="msg e">${esc(e.message)}</div>`); }
+}
+
+/* ── _28: almoço não registrado, negativa em lote ───────────────────────────
+   O caso mais repetido da fila: dia útil em que a pessoa bateu só entrada e
+   saída e esse par cobre o almoço inteiro da jornada dela. A HE que aparece é o
+   almoço que ninguém registrou, e ela some sozinha quando a inclusão de ponto
+   entrar. NADA é negado automaticamente: a tela mostra os dias, quem decide
+   marca e confirma. Vêm marcados só os dias em que a HE CABE no almoço; quando
+   sobra hora além dele a linha vem DESMARCADA dizendo quanto sobra, porque aí
+   existe trabalho real no meio e o motivo do lote não serve para aquele dia.
+   O banco reconfere cada data antes de gravar (he__sem_almoco), então uma tela
+   aberta há horas não consegue negar um dia que já foi corrigido. */
+const MOTIVO_ALMOCO = 'Incluir hora de almoço. HE NÃO AUTORIZADA.';
+function formAlmoco(p, lista){
+  const linha = d => `<label class="pend" style="display:block;cursor:pointer">
+      <div style="display:flex;gap:8px;align-items:baseline">
+        <input type="checkbox" data-alm="${d.data}" ${d.sugerido?'checked':''}>
+        <b>${d.data.slice(8)}/${d.data.slice(5,7)} ${DIA[new Date(d.data+'T12:00').getDay()]}</b>
+        <span class="sub">bateu ${esc(d.batidas)} · almoço previsto ${d.almoco_ini.slice(0,5)}–${d.almoco_fim.slice(0,5)} (${hm(d.almoco_min)})</span>
+      </div>
+      <div class="sub" style="margin-left:22px">HE do dia <b>${hm(d.he_min)}</b>${d.sugerido
+        ? ' — cabe no almoço: zera sozinha quando a inclusão de ponto entrar.'
+        : ` — <span class="tag t-no">sobra ${hm(d.sobra_min)}</span> além do almoço. Esse tempo é hora trabalhada de verdade; negar o dia inteiro aqui nega ela junto, e com um motivo que não é o dela.`}</div>
+    </label>`;
+  const nSug = lista.filter(d => d.sugerido).length;
+  const volta = () => carregar().then(() => detalhe(S.resumo.find(r => r.pessoa_id === p.pessoa_id) || p));
+  modal(`<div class="md-h"><h2 style="margin:0">Almoço não registrado</h2><button class="x-btn" data-close>×</button></div>
+    <p class="sub">${esc(p.nome)}</p>
+    <div class="expl">Dias úteis em que a pessoa bateu <b>só entrada e saída</b> e o par cobre o almoço inteiro da jornada dela —
+      a HE do dia é o almoço que não foi registrado. Negar aqui é a mesma negativa de sempre, uma por dia, só que com o mesmo
+      motivo em todas: <b>não apaga hora nenhuma</b>, fica registrada com o seu nome e o robô leva cada dia ao Quark como
+      Não aprovado. A saída continua sendo a inclusão de ponto, que zera a HE do dia. Confira a lista antes de confirmar.</div>
+    ${nSug<lista.length?`<div class="note"><b>${lista.length-nSug} dia(s) vieram desmarcados.</b> Neles a HE passa do almoço, ou seja, sobra hora extra de verdade. Só marque depois de olhar o dia.</div>`:''}
+    <div style="max-height:44vh;overflow:auto;margin-bottom:12px">${lista.map(linha).join('')}</div>
+    <label for="al-mot">Motivo (vai igual em todos os dias marcados)</label>
+    <textarea class="in" id="al-mot" rows="2">${esc(MOTIVO_ALMOCO)}</textarea>
+    <p class="sub">Este texto vai inteiro para a justificativa de cada dia no Quark (máx. 500 caracteres lá).</p>
+    <button class="btn no w" id="al-ok">Não autorizar os dias marcados</button><div id="al-m"></div>`);
+  const marcados = () => [...document.querySelectorAll('[data-alm]:checked')].map(c => c.dataset.alm);
+  const rotulo = () => { const n = marcados().length;
+    $('al-ok').textContent = n ? `Não autorizar ${n} dia${n>1?'s':''}` : 'Nenhum dia marcado';
+    $('al-ok').disabled = !n; };
+  document.querySelectorAll('[data-alm]').forEach(c => c.onchange = rotulo);
+  rotulo();
+  $('al-ok').onclick = async () => {
+    const datas = marcados(), mot = $('al-mot').value.trim();
+    if (!datas.length) return msg('al-m', 'Marque pelo menos um dia.');
+    if (!mot) return msg('al-m', 'Informe o motivo. O Quark exige justificativa para não aprovar.');
+    busy($('al-ok'), true);
+    try {
+      const r = await rpc('he_nao_autorizar_lote', {p_token:S.token, p_pessoa:p.pessoa_id, p_datas:datas, p_motivo:mot});
+      const ok = r.filter(x => x.id), ruim = r.filter(x => !x.id);
+      if (!ruim.length) { fecharModal(); volta(); return; }
+      /* o banco recusou algum dia: mostra qual e por quê, sem fechar por cima */
+      msg('al-m', `${ok.length} dia(s) não autorizado(s). ${ruim.length} não deu: ` +
+        ruim.map(x => x.data.slice(8)+'/'+x.data.slice(5,7)+' — '+x.erro).join(' · '));
+      $('al-ok').disabled = false;
+      $('al-ok').textContent = 'Fechar e atualizar';
+      $('al-ok').onclick = () => { fecharModal(); volta(); };
+    } catch(e){ msg('al-m', e.message); busy($('al-ok'), false); }
+  };
 }
 
 /* ── acionamento de sobreaviso (líder) ── */
@@ -1238,6 +1307,9 @@ function manualHTML(papel, rhFlag){
         <li>Acompanhe: ${T('Aguardando','t-wait')} ${T('Autorizada','t-ok')} ${T('Negada','t-no')}. Enquanto aguarda, dá para ${B('Cancelar')}.</li></ol>`),
     sec('5. Sobreaviso (contrato CESAN)', `
       <p>Quem está na escala fica <b>de sobreaviso à noite</b>: das 17:30 até as 07:30 do dia seguinte. No fim de semana, a dupla de plantão trabalha das 07:30 às 17:30 e fica de sobreaviso à noite.</p>
+      <p>O dia de escala tem um <b>saldo de 14h</b> de sobreaviso (a janela das 17:30 às 07:30). O que desconta esse saldo depende do dia:</p>
+      <ul><li><b>Dia útil:</b> a pessoa já tem a jornada dela (8h48). O saldo de 14h só é descontado <b>quando ela é acionada</b> — ou seja, quando trabalha em cima do dia que já cumpriu.</li>
+        <li><b>Sábado, domingo e feriado:</b> não há jornada a cumprir. O saldo é o mesmo 14h, mas <b>qualquer hora trabalhada já sai dele</b>, inclusive o plantão das 07:30 às 17:30. Ex.: plantão de 8h47 num sábado de escala &rarr; 14h00 − 8h47 = <b>5h13</b> de sobreaviso.</li></ul>
       <ul><li>As horas de sobreaviso <b>sem trabalho</b> são pagas a <b>1/3 da hora</b> (art. 244, §2 da CLT). Essa hora é o <b>salário ÷ 220 sem o adicional de periculosidade</b>: durante o sobreaviso a pessoa não está em condição de risco (Súmula 132, II do TST), então a base é menor do que a da hora extra.</li>
         <li>Se for <b>acionado</b>, o tempo trabalhado vira <b>hora extra</b> do dia da escala e deixa de contar como sobreaviso. Ao terminar, volta a ser sobreaviso até as 07:30.</li>
         <li>No dia seguinte a um acionamento, a jornada fica <b>abonada até 11h depois</b> do fim do acionamento (descanso obrigatório).</li>
@@ -1254,6 +1326,7 @@ function manualHTML(papel, rhFlag){
           <ul><li>Cada dia com HE e sem decisão traz ${B('Autorizar','ok')} e ${B('Não autorizar','no')} já com a data preenchida. É o caminho normal: na prática a hora é feita primeiro e a decisão vem depois.</li>
             <li>${B('+ Autorizar HE','p')} registra uma HE já combinada ou regulariza dia passado (não muda horas, só registra quem autorizou e por quê).</li>
             <li>${B('+ Não autorizar HE','no')} registra que você <b>não</b> autoriza a HE daquele dia. <b>Não apaga hora nenhuma</b> — o ponto continua como está. O que acontece é: fica registrado com o seu nome, o motivo e as horas como estavam; o robô leva o dia ao ponto eletrônico (Quark) como <b>não aprovado</b> com essa mesma justificativa; e o RH vê isso no fechamento. Daí a regularização é por inclusão de ponto que zere a HE do dia, ou pelo RH não pagar anexando a sua negativa. O motivo é obrigatório porque o Quark exige justificativa.</li>
+            <li>${B('Almoço não registrado (N)')} só aparece quando a pessoa tem dias assim no mês: dia útil em que ela bateu <b>só entrada e saída</b> e esse par cobre o almoço inteiro da jornada dela — a hora extra que aparece no dia é o almoço que ninguém registrou. O botão abre a lista desses dias para você <b>conferir e marcar</b>; nada é negado sem a sua confirmação. Os dias em que a HE cabe dentro do almoço já vêm marcados. Os dias em que a HE <b>passa</b> do almoço vêm desmarcados e dizendo quanto sobra, porque ali tem hora trabalhada de verdade além do almoço, e negar o dia inteiro com o motivo do almoço carimbaria essa hora de indevida sem ser. Confirmando, cada dia marcado vira uma negativa igualzinha à que você faria na mão, uma por dia, com o mesmo motivo — e o dia que já tiver sido corrigido entre abrir a tela e clicar é recusado na hora, sem gravar nada. Sábado, domingo, feriado, dia abonado, dia com acionamento de sobreaviso e dia que já tem decisão nunca entram na lista.</li>
             <li>${B('Cancelar decisão')} desfaz uma autorização ou uma negativa e devolve o dia a sem decisão — <b>aqui</b>. O que o robô já gravou no Quark continua lá até alguém tratar o dia no Quark.</li>
             <li>${B('+ Acionamento de sobreaviso')} lança um acionamento. Quando há batida na noite de escala, o app sugere: ${B('Registrar acionamento')} já vem com o horário do ponto.</li>
             <li>${B('Imprimir relatório do mês')} gera o demonstrativo para assinatura (ou PDF).</li>
@@ -1294,6 +1367,27 @@ function manualHTML(papel, rhFlag){
       <tr><td>HE não autorizada</td><td>O Quark apurou hora extra e ninguém decidiu nada aqui — nem autorizou, nem não autorizou.</td></tr></table>
     <div class="dica"><b>O que não gera pendência:</b> FOLGA, férias, afastamento, abono, feriado sem trabalho
       e dias de sobreaviso sem acionamento.</div>`, false, lider ? 'Líder / RH' : 'RH / Admin'));
+
+  if (rh || lider) partes.push(sec('Quem mais aparece na foto da batida', `
+    <p>O detector conta os rostos do quadro. Quando acha <b>outra pessoa junto</b> — grande o
+      bastante para estar do lado de quem bateu, e não lá no fim do corredor — a foto recebe
+      ${T('Tem mais gente na foto','t-gray')} e entra na fila para alguém olhar.</p>
+    <ul><li><b>Isso não é desvio.</b> Estar acompanhado não quebra regra nenhuma: pode ser um
+        colega passando. O aviso é cinza, tem o peso mais baixo de todos e <b>não é impresso</b>
+        no relatório do RH.</li>
+      <li><b>A máquina não lê o gesto</b>, e não tenta. Medido nas 5.005 fotos de 12/11 a 02/12:
+        o segundo rosto tem mediana de 0,96% do quadro, o que na miniatura guardada dá uma mão
+        de ~20px e um dedo de 3 ou 4 pixels. Qualquer palpite ali seria ruído — e ruído aqui
+        vira acusação.</li>
+      <li><b>Quem afirma a conduta é quem revisa.</b> Ao marcar <b>Notificar</b> numa foto dessas,
+        o app pergunta se há conduta inadequada; se você disser que sim, sai
+        ${T('Conduta inadequada na imagem','t-no')} no relatório, junto com a sua observação.</li>
+      <li><b>Cuidado com de quem é a ficha.</b> Quem aparece atrás normalmente não está
+        identificado e <b>não é</b> quem bateu aquele ponto. Escreva na observação quem fez o quê;
+        o processo do colega corre pela via normal, com a foto anexada.</li></ul>
+    <div class="dica">Abaixo do limiar o detector confunde o <b>extintor vermelho</b> da parede
+      com rosto — por isso o aviso só aparece quando o segundo rosto tem pelo menos 39% do
+      tamanho do primeiro.</div>`, false, 'Líder / RH'));
 
   if (rh) partes.push(sec('Escala de sobreaviso pelo PDF', `
     <p>Na aba <b>Sobreaviso</b>, o botão ${B('Escolher o PDF da semana','p')} importa o arquivo
@@ -1869,13 +1963,18 @@ const MOTIVO = {
   SEM_IMAGEM:      ['Foto não abriu',          'A batida existe, mas o Quark não devolveu a imagem.'],
   /* aviso da máquina, nunca acusação — por isso fica fora do relatório (REL_OCULTA) */
   CONFERIR_PESSOA: ['Conferir se tem pessoa',   'O detector não achou rosto aqui. Pode ser foto de tela, mesa ou chão — mas também pode ser alguém contra a luz: em 14 fotos assim, 10 tinham pessoa. Olhe a imagem e decida.'],
-  /* afirmado por quem revisa, olhando a foto. Este SAI no relatório. */
+  /* aviso da máquina, nunca acusação — fora do relatório (REL_OCULTA).
+     Estar acompanhado NÃO é desvio: pode ser um colega passando. */
+  CONFERIR_ENTORNO:['Tem mais gente na foto',   'O detector achou outra pessoa junto no quadro, grande o bastante para estar do lado de quem bateu. Isso não é desvio nenhum — é só um pedido de olhada. O que as pessoas estão fazendo na imagem a máquina não lê.'],
+  /* afirmados por quem revisa, olhando a foto. Estes SAEM no relatório. */
   SEM_PESSOA:      ['Sem pessoa na imagem',     'Quem revisou olhou a foto e afirmou que não há pessoa nela.'],
+  CONDUTA_INADEQUADA: ['Conduta inadequada na imagem',
+                       'Quem revisou olhou a foto e afirmou que há conduta inadequada nela (gesto obsceno, deboche, aglomeração na batida). A máquina nunca afirma isso: no thumb de 200px um dedo tem 3 ou 4 pixels.'],
 };
 /* Motivos da máquina que NÃO são impressos no relatório do RH: são pedidos de
    conferência, não conclusões. Imprimir um palpite num anexo de advertência é
    o erro que a migração _18 existe para evitar. */
-const REL_OCULTA = new Set(['CONFERIR_PESSOA']);
+const REL_OCULTA = new Set(['CONFERIR_PESSOA', 'CONFERIR_ENTORNO']);
 /* Junta o que a máquina mediu (menos os palpites) com o que a pessoa afirmou. */
 const motivosDe = (i, pdf) => [
   ...(i.motivos || []).filter(m => !(pdf && REL_OCULTA.has(m))),
@@ -1898,14 +1997,15 @@ const hhmm = s => !s ? '' : String(s).slice(0, 5);
 async function vAuditoria(){
   const hoje = new Date(), sete = new Date(hoje.getTime() - 6 * 864e5);
   const f = S.aud_f = S.aud_f || {de: isoD(sete), ate: isoD(hoje), status: 'PENDENTE',
-                                  so: true, pessoa: ''};
+                                  so: true, pessoa: '', motivo: ''};
 
   /* A lista de nomes é buscada uma vez por sessão e guardada: ela não muda
      durante a revisão e são ~250 linhas. */
   const [lista, r, nomes] = await Promise.all([
     rpc('he_fotos', {p_token: S.token, p_de: f.de || null, p_ate: f.ate || null,
                      p_status: f.status, p_so_sinal: f.so,
-                     p_pessoa: f.pessoa || null, p_limite: 60}),
+                     p_pessoa: f.pessoa || null, p_limite: 60,
+                     p_motivo: f.motivo || null}),
     rpc('he_fotos_resumo', {p_token: S.token, p_de: f.de || null, p_ate: f.ate || null}),
     S.aud_nomes ? Promise.resolve(S.aud_nomes) : rpc('he_nomes', {p_token: S.token}),
   ]);
@@ -1921,6 +2021,17 @@ async function vAuditoria(){
                              (pe ? `<div class="l">${pe}</div>` : '') + `</div>`;
   const sel = (id, val, ops) => `<select class="in aud-f" id="${id}">${ops.map(([v, r2]) =>
     `<option value="${v}"${String(val) === String(v) ? ' selected' : ''}>${esc(r2)}</option>`).join('')}</select>`;
+  /* As opções de motivo vêm do RESUMO do período, não de uma lista fixa: só
+     aparece o que existe de fato ali, já com a contagem. Junta o que a máquina
+     mediu (r.motivos) com o que quem revisou afirmou (r.motivos_rev, que a _27
+     passou a contar) — a mesma caixinha serve aos dois, e a RPC casa nos dois.
+     O motivo escolhido continua na lista mesmo com contagem zero, senão o
+     filtro se apagaria sozinho ao não achar nada. */
+  const contagem = Object.assign({}, r.motivos || {}, r.motivos_rev || {});
+  const opsMot = [['', 'Qualquer sinal'],
+    ...Object.keys(contagem).concat(f.motivo && !contagem[f.motivo] ? [f.motivo] : [])
+      .sort((a, b) => (contagem[b] || 0) - (contagem[a] || 0))
+      .map(m => [m, ((MOTIVO[m] || [m])[0]) + (contagem[m] ? ' (' + contagem[m] + ')' : '')])];
 
   $('main').innerHTML = `
     <div class="card">
@@ -1930,9 +2041,15 @@ async function vAuditoria(){
         rosto ocupando o quadro, rosto cortado na borda, foto noturna sem ambiente, escura ou borrada.
         Parede lisa atrás <b>não</b> é motivo. Quando o detector não acha rosto ele <b>não acusa</b>:
         só pede <i>conferir se tem pessoa</i>, porque foto contra a luz também engana o detector.
+        O robô também <b>conta quantas pessoas</b> estão no quadro e avisa quando há
+        alguém junto — isso <b>não é desvio</b>, é só um pedido de olhada, e por isso não
+        sai no relatório. <b>Gesto, deboche ou aglomeração a máquina não lê</b>: na miniatura
+        guardada um dedo tem 3 ou 4 pixels. Quem afirma conduta é você, marcando na hora de
+        notificar — e vale lembrar que <b>quem aparece atrás nem sempre é quem bateu o ponto</b>.
         Quem decide é você. Marcar <b>Notificar</b> guarda a imagem como prova e tira ela do
-        apagamento de 30 dias. Para montar um <b>dossiê de uma pessoa só</b>, escolha o nome no
-        filtro e gere o relatório.</div>
+        apagamento de 30 dias. Use a caixa de <b>sinal</b> para ver só um tipo (por exemplo
+        <i>Tem mais gente na foto</i>). Para montar um <b>dossiê de uma pessoa só</b>, escolha o
+        nome no filtro e gere o relatório.</div>
       <div class="sa-bar">
         ${sel('a-st', f.status, [['PENDENTE','Para revisar'],['OK','Revisadas e liberadas'],
                                  ['NOTIFICADO','Notificadas ao RH'],['TODOS','Todas']])}
@@ -1940,6 +2057,7 @@ async function vAuditoria(){
         <span style="font-size:13px">até</span><input class="in aud-f" type="date" id="a-ate" value="${f.ate}">
         <label style="display:flex;gap:6px;align-items:center;font-size:13px">
           <input type="checkbox" class="aud-f" id="a-so"${f.so ? ' checked' : ''}> só as sinalizadas</label>
+        ${sel('a-mot', f.motivo, opsMot)}
         ${sel('a-pes', f.pessoa, [['', 'Todos os colaboradores'],
               ...S.aud_nomes.map(n => [n.id, n.nome])])}
         <button class="btn s" id="a-rel">${f.pessoa
@@ -1969,7 +2087,7 @@ async function vAuditoria(){
   document.querySelectorAll('.aud-f').forEach(el => el.onchange = () => {
     S.aud_f = {de: $('a-de').value, ate: $('a-ate').value,
                status: $('a-st').value, so: $('a-so').checked,
-               pessoa: $('a-pes').value};
+               pessoa: $('a-pes').value, motivo: $('a-mot').value};
     carregar();
   });
   /* A janela PRECISA abrir dentro do gesto do clique. Abrir depois do await
@@ -2041,19 +2159,44 @@ function pedirObs(id, temMotivo){
   return txt;
 }
 
-/* A pergunta "esta foto não mostra pessoa?" só aparece onde ela faz sentido:
-   quando o robô avisou CONFERIR_PESSOA (não achou rosto), ou quando já havia
-   sido marcada assim antes. São 12 fotos em 2.367 — perguntar isso em toda
-   notificação seria um clique a mais em 100% dos casos para resolver 0,5%.
-   Nas demais, a observação escrita dá conta. */
-function pedirSemPessoa(id){
+/* O que a MÁQUINA mediu não vira acusação sozinho: quem afirma desvio olhando
+   a imagem é quem revisa, e isso vai para motivos_rev (migrações _18 e _27).
+   Cada pergunta só aparece onde faz sentido — ou o robô pediu aquela olhada,
+   ou a foto já tinha sido marcada assim antes. Perguntar tudo em toda
+   notificação seria um clique a mais em 100% dos casos para resolver poucos
+   por cento. Nas demais, a observação escrita dá conta.
+
+   Devolve  null  = não perguntou nada, não mexe em motivos_rev
+            []    = perguntou e a resposta foi não
+            [...] = o que a pessoa afirmou, olhando a imagem */
+function pedirMotivosRev(id){
   const mot = (S.aud_mot && S.aud_mot[id]) || [];
-  const jaTem = ((S.aud_rev && S.aud_rev[id]) || []).includes('SEM_PESSOA');
-  if (!mot.includes('CONFERIR_PESSOA') && !jaTem) return null;   // null = não mexe
-  return confirm('Esta foto NÃO mostra a pessoa (é tela, mesa, chão, objeto)?\n\n' +
-                 'OK  = sim, registrar "Sem pessoa na imagem" no relatório\n' +
-                 'Cancelar = tem gente na foto (contra a luz, escura, de longe)')
-    ? ['SEM_PESSOA'] : [];
+  const jaE = (S.aud_rev && S.aud_rev[id]) || [];
+  const rev = [];
+  let perguntou = false;
+
+  /* "não achei rosto" — 12 fotos em 2.367, e nunca é o mesmo que "não tem gente" */
+  if (mot.includes('CONFERIR_PESSOA') || jaE.includes('SEM_PESSOA')) {
+    perguntou = true;
+    if (confirm('Esta foto NÃO mostra a pessoa (é tela, mesa, chão, objeto)?\n\n' +
+                'OK  = sim, registrar "Sem pessoa na imagem" no relatório\n' +
+                'Cancelar = tem gente na foto (contra a luz, escura, de longe)'))
+      rev.push('SEM_PESSOA');
+  }
+
+  /* "tem mais gente junto" — 55 fotos em 5.005. A máquina só CONTOU rostos; o
+     que as pessoas estão fazendo quem afirma é quem está olhando a imagem. */
+  if (mot.includes('CONFERIR_ENTORNO') || jaE.includes('CONDUTA_INADEQUADA')) {
+    perguntou = true;
+    if (confirm('Há CONDUTA INADEQUADA nesta foto (gesto obsceno, deboche,\n' +
+                'aglomeração na hora de bater o ponto)?\n\n' +
+                'OK  = sim, registrar "Conduta inadequada na imagem" no relatório\n' +
+                'Cancelar = não, só tem mais gente no quadro\n\n' +
+                'Descreva na observação QUEM fez o quê: quem aparece atrás\n' +
+                'não é necessariamente quem bateu este ponto.'))
+      rev.push('CONDUTA_INADEQUADA');
+  }
+  return perguntou ? rev : null;
 }
 
 function ligarCartoes(){
@@ -2062,7 +2205,7 @@ function ligarCartoes(){
     const id = +b.dataset.id, st = b.dataset.mk;
     let obs, rev;
     if (st === 'NOTIFICADO') {
-      rev = pedirSemPessoa(id);
+      rev = pedirMotivosRev(id);
       obs = pedirObs(id, !!(S.aud_mot && (S.aud_mot[id] || []).length) ||
                          !!(rev && rev.length));
       if (obs === null) return;
@@ -2115,7 +2258,8 @@ async function relatorioDesvios(f, w){
   try {
     its = await rpc('he_fotos', {p_token: S.token, p_de: f.de || null, p_ate: f.ate || null,
                                  p_status: 'NOTIFICADO', p_so_sinal: false,
-                                 p_pessoa: f.pessoa || null, p_limite: 200});
+                                 p_pessoa: f.pessoa || null, p_limite: 200,
+                                 p_motivo: f.motivo || null});
   } catch(e) { w.close(); return msg('a-msg', e.message); }
   if (!its || !its.length) { w.close(); return msg('a-msg', f.pessoa
     ? 'Essa pessoa não tem nenhuma batida notificada no período escolhido. Amplie as datas ou tire o filtro de nome.'
