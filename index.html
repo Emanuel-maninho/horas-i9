@@ -457,6 +457,7 @@ const CHEFIA = [...LIDER, 'diretor'];
    Mesma ideia da REV. de um projeto: a data e o que mudou, visivel no
    cabecalho. Entrada nova vai SEMPRE no topo; REV e' a primeira.           */
 const REVISOES = [
+  ['2026.12.11', 'Sobreaviso = disponibilidade da escala (14h ou 24h) menos a HE a descontar, com a conta de cada dia aberta na Conferência. Pendência que só espera o ponto chegar fica separada da que precisa do RH'],
   ['2026.12.08', 'Negativa em lote dos dias de almoço não registrado, por pessoa, conferindo a lista antes de gravar'],
   ['2026.12.03', 'Sobreaviso: sábado, domingo e feriado passam a abater toda hora trabalhada. Quem mais aparece na foto da batida, e filtro por sinal na Auditoria'],
   ['2026.11.28', 'Não autorizar HE já feita, espelhada no Quark como não aprovada, e cancelar decisão'],
@@ -1811,7 +1812,13 @@ async function vSobreaviso(){
   ]);
   const on = new Set(marc.map(e => e.pessoa_id + '|' + e.data));
   const esc_ = new Map(marc.map(e => [e.pessoa_id + '|' + e.data, e]));
-  const pendentes = conf.filter(c => c.pend).map(saDeConf);
+  /* _30: separa o que espera o ponto chegar do que espera o RH. Dia depois da
+     última carga do Quark fica pendente por natureza e se resolve sozinho —
+     misturar os dois faz o aviso virar ruído e, pior, fazia o botão de lote
+     prender em 14h o sábado e o domingo de quem a regra daria 24h. */
+  const pendTodos = conf.filter(c => c.pend).map(saDeConf);
+  const pendRH    = pendTodos.filter(c => c.sa_pend !== 'SEM_PONTO');
+  const pendPonto = pendTodos.filter(c => c.sa_pend === 'SEM_PONTO');
   const [ano, mes] = S.mes.split('-').map(Number), nd = new Date(ano, mes, 0).getDate();
   const dia = i => `${S.mes}-${String(i).padStart(2,'0')}`;
   const dow = i => new Date(ano, mes-1, i).getDay();
@@ -1875,12 +1882,18 @@ async function vSobreaviso(){
         Em <b>dia útil</b> desconta a HE inteira — a jornada já foi cumprida e já está fora da HE. Em <b>sábado, domingo e feriado</b>
         não há jornada a cumprir: as primeiras horas equivalentes à jornada ficam preservadas como <b>plantão</b> e só o excedente abate.
         Nenhum saldo fica negativo, e o <b>1/3</b> é pago sobre as horas que restam.</div>
-      ${pendentes.length ? `<div class="note" style="background:#FDEBC8;color:#8A5300">
-        <b>${pendentes.length} dia(s) de escala sem a conta fechada</b> — essas horas <b>não entram</b> em nenhum total do mês,
+      ${pendRH.length ? `<div class="note" style="background:#FDEBC8;color:#8A5300">
+        <b>${pendRH.length} dia(s) de escala precisam de você</b> — essas horas <b>não entram</b> em nenhum total do mês,
         nem no fechamento do RH. Resolva cada uma e o valor aparece.
-        ${temRH(S.eu) ? `<div style="margin-top:8px"><button class="btn s" id="sa-pd14">Informar 14h nos dias pendentes deste mês</button></div>` : ''}</div>
-        <div style="overflow-x:auto">${saTabela(pendentes, {nome:true})}</div>` :
-        '<div class="note" style="background:#E8F3EC;color:#1E6B3A">Nenhuma pendência de sobreaviso neste mês.</div>'}
+        ${temRH(S.eu) ? `<div style="margin-top:8px"><button class="btn s" id="sa-pd14">Informar 14h nesses ${pendRH.length} dia(s)</button></div>` : ''}</div>
+        <div style="overflow-x:auto">${saTabela(pendRH, {nome:true})}</div>` :
+        '<div class="note" style="background:#E8F3EC;color:#1E6B3A">Nenhuma pendência de sobreaviso esperando por você neste mês.</div>'}
+      ${pendPonto.length ? `<div class="sub" style="margin-top:10px">Além desses, <b>${pendPonto.length} dia(s) de escala</b>
+        ainda não têm ponto do Quark (a carga vai até <b>${pendPonto.map(c=>c.data).sort().slice(-1)[0].split('-').reverse().join('/')}</b> nos dias já fechados).
+        Também estão fora dos totais, mas <b>não há nada a fazer</b>: a disponibilidade é apurada sozinha quando o ponto chega —
+        inclusive as 24h de sábado, domingo e feriado, que dependem da data já ser conhecida como feriado.
+        <details style="margin-top:6px"><summary style="cursor:pointer">Ver esses ${pendPonto.length} dia(s)</summary>
+          <div style="overflow-x:auto;margin-top:8px">${saTabela(pendPonto, {nome:true})}</div></details></div>` : ''}
       <details style="margin-top:12px"><summary style="cursor:pointer;font-size:13px">Ver a conta de todos os ${conf.length} dia(s) de escala do mês</summary>
         <div style="overflow-x:auto;margin-top:8px">${saTabela(conf.map(saDeConf), {nome:true})}</div></details>
       <div id="sa-cm"></div>
@@ -1927,7 +1940,7 @@ async function vSobreaviso(){
   /* resolve a fila de pendências do mês de uma vez, SÓ nos dias sem valor:
      quem já está certo (inclusive os de 24h) não é tocado */
   if ($('sa-pd14')) $('sa-pd14').onclick = async () => {
-    if (!confirm(`Informar 14h de disponibilidade nos ${pendentes.length} dia(s) pendentes deste mês.\n\nOs dias que já têm disponibilidade não são alterados. Fica registrado como informado pelo RH.`)) return;
+    if (!confirm(`Informar 14h de disponibilidade nos ${pendRH.length} dia(s) pendentes deste mês.\n\nOs dias que já têm disponibilidade não são alterados, e os que ainda esperam o ponto do Quark também não — esses se resolvem sozinhos. Fica registrado como informado pelo RH.`)) return;
     const [a, m] = S.mes.split('-'), ult = new Date(+a, +m, 0).getDate();
     try { const n = await rpc('he_sobreaviso_disp', {p_token:S.token, p_pessoas:null,
         p_de:`${S.mes}-01`, p_ate:`${S.mes}-${String(ult).padStart(2,'0')}`, p_disp:840, p_so_pendentes:true});
