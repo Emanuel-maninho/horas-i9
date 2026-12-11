@@ -131,6 +131,9 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--ink2);margin:12
 .st{background:var(--surface);border:1px solid var(--rule);border-radius:var(--r-m);padding:15px}
 .st .v{font-family:var(--cond);font-size:26px;font-weight:600;line-height:1.1;letter-spacing:-.01em;font-variant-numeric:tabular-nums;margin:2px 0}
 .st .l{font-size:12.5px;color:var(--steel);line-height:1.35}
+/* _29: KPI com pendência — o número mostrado não é o total fechado */
+.st.warn{background:#FDEBC8;border-color:#E0C38A}
+.st.warn .v,.st.warn .l{color:#8A5300}
 @media(max-width:640px){.saldo{grid-template-columns:1fr 1fr}.big{grid-column:1/-1}.row{grid-template-columns:1fr}}
 .note{background:var(--warn-l);color:var(--warn);border-left:2px solid #D9A93C;border-radius:0 var(--r-s) var(--r-s) 0;padding:11px 13px;font-size:13px;margin-bottom:14px}
 
@@ -151,6 +154,8 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--ink2);margin:12
 .sa-t td.dd.fds{background:#FAFBFC}
 .sa-t td.dd:hover{background:var(--blueprint-l)}
 .sa-t td.dd.on{background:var(--blueprint);color:#fff;font-weight:600}
+/* _29: dia de escala sem disponibilidade informada — a conta do dia não fecha */
+.sa-t td.dd.on.sa-pd{background:#8A5300;color:#FDEBC8}
 .sa-t td.dd.busy{opacity:.4}
 .sa-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
 .sa-bar .in{margin:0;width:auto;padding:8px 10px;font-size:14px}
@@ -750,12 +755,72 @@ function linhasDia(d){
   if (d.desconto && !d.abonado) it.push({t:`Horas a menos no dia (${hm(d.desconto)})`, v:-d.desconto});
   return it;
 }
+/* ── _29: a conta do sobreaviso do dia, aberta ──
+   saldo = disponibilidade da escala (14h ou 24h) − HE a descontar.
+   Em dia útil desconta a HE inteira; em sábado, domingo e feriado as primeiras
+   horas equivalentes à jornada ficam preservadas como plantão e só o excedente
+   abate. Quem calcula é o banco (he__dias_aj); aqui só se mostra a conta. */
+const SA_TIPO = {util:'dia útil', sabado:'sábado', domingo:'domingo', feriado:'feriado'};
+const SA_ORIG = {regra:'pela regra da escala', escala:'informada na importação', manual:'informada pelo RH'};
+const SA_PEND = {
+  SEM_DISPONIBILIDADE:'a disponibilidade do dia (14h ou 24h) não está informada',
+  SEM_JORNADA:'não há jornada prevista nem habitual para preservar como plantão',
+  SEM_PONTO:'não há registro de ponto nesta data para conferir a HE'};
+const saDisp = m => m == null ? '—' : m === 840 ? '14h' : m === 1440 ? '24h' : hm(m);
+const saTipo = d => SA_TIPO[d.sa_tipo_dia] || d.sa_tipo_dia || '—';
+const saJor  = d => d.sa_jornada_min != null ? hm(d.sa_jornada_min) + (d.sa_jornada_origem === 'habitual' ? ' (habitual)' : '') : '—';
+/* a conta em uma linha, para o title da tag */
+function saConta(d){
+  const t = [`Disponibilidade ${saDisp(d.sa_disp)} (${SA_ORIG[d.sa_disp_origem]||'origem não registrada'})`,
+             saTipo(d), `HE da data ${hm(d.sa_he_min||0)}`];
+  if (d.sa_tipo_dia && d.sa_tipo_dia !== 'util') t.push(`jornada preservada ${saJor(d)}`);
+  t.push(`a descontar ${hm(d.sa_desc_min||0)}`, `restam ${hm(d.sa_min||0)}`);
+  return t.join(' · ');
+}
+function saTag(d){
+  if (d.sa_pend) return `<span class="tag t-wait" title="${esc('Sobreaviso pendente: ' + (SA_PEND[d.sa_pend]||d.sa_pend) + '. Enquanto estiver assim este dia não entra em nenhum total.')}">🌙 Sobreaviso pendente</span>`;
+  return `<span class="tag t-sa" title="${esc(saConta(d))}">🌙 Sobreaviso ${hm(d.sa_min)}</span>`;
+}
+/* registro de he_sobreaviso_conferencia no mesmo formato dos dias de he_dias,
+   para a tabela abaixo servir aos dois (a conferência traz também o nome e os
+   dias de escala que não têm linha de ponto) */
+const saDeConf = c => ({nome:c.nome, data:c.data, sa_noite:true, sa_disp:c.disp_min,
+  sa_disp_origem:c.disp_origem, sa_tipo_dia:c.tipo_dia, sa_jornada_min:c.jornada_min,
+  sa_jornada_origem:c.jornada_origem, sa_he_min:c.he_min, sa_desc_min:c.desc_min,
+  sa_min:c.sa_min, sa_pend:c.pend, tipo:c.tipo});
+/* _29: conferência do sobreaviso, um dia por linha e todos os componentes da
+   conta. O total soma SÓ os dias apurados; os pendentes vão contados à parte,
+   para um total parcial não passar por completo. */
+function saTabela(linhas, opc){
+  const o = opc || {};
+  if (!linhas.length) return '';
+  const ok = linhas.filter(d => !d.sa_pend), pend = linhas.filter(d => d.sa_pend);
+  const soma = f => ok.reduce((s,d) => s + (d[f]||0), 0);
+  const dt = s => s.split('-').reverse().join('/');
+  const dow = s => DIA[new Date(s+'T12:00').getDay()];
+  const lin = d => `<tr>${o.nome?`<td class="l">${esc(d.nome||'')}</td>`:''}
+      <td class="l">${dt(d.data)} ${dow(d.data)}</td><td>${saDisp(d.sa_disp)}</td>
+      <td class="l">${saTipo(d)}</td><td>${d.sa_tipo_dia==='util'?'<span class="muted">não usa</span>':saJor(d)}</td>
+      <td>${d.sa_he_min!=null?hm(d.sa_he_min):'—'}</td><td>${d.sa_desc_min!=null?hm(d.sa_desc_min):'—'}</td>
+      <td><b>${d.sa_pend?'—':hm(d.sa_min)}</b></td>
+      <td class="l">${d.sa_pend?`<span class="tag t-wait">pendente</span> ${esc(SA_PEND[d.sa_pend]||d.sa_pend)}`
+        :`<span class="sub">${esc(SA_ORIG[d.sa_disp_origem]||'origem não registrada')}</span>`}</td></tr>`;
+  return `<table><thead><tr>${o.nome?'<th class="l">Colaborador</th>':''}
+      <th class="l">Data</th><th>Disponibilidade</th><th class="l">Tipo de dia</th><th>Jornada usada</th>
+      <th>HE da data</th><th>HE a descontar</th><th>Sobreaviso restante</th><th class="l">Origem / pendência</th></tr></thead>
+    <tbody>${linhas.map(lin).join('')}
+      <tr><th class="l" ${o.nome?'colspan="2"':''}>Total de ${ok.length} dia(s) apurado(s)</th>
+        <th>${hm(soma('sa_disp'))}</th><th></th><th></th><th>${hm(soma('sa_he_min'))}</th>
+        <th>${hm(soma('sa_desc_min'))}</th><th>${hm(soma('sa_min'))}</th>
+        <th class="l">${pend.length?`<span class="tag t-wait">${pend.length} dia(s) pendente(s), fora deste total</span>`:'nenhuma pendência'}</th></tr>
+    </tbody></table>`;
+}
 /* marcadores do dia: acionamento, descanso, sobreaviso, ponto incompleto */
 function extrasDia(d){
   const x = [];
   if (d.acion_min) x.push(`<span class="tag t-sa">Acionamento de sobreaviso ${esc(d.acion_txt||'')} · ${hm(d.acion_min)} de HE</span>`);
   if (d.descanso_ate) x.push(`<span class="tag t-gray">Descanso de 11h até ${d.descanso_ate.slice(11,16)}</span>`);
-  if (d.sa_noite) x.push(`<span class="tag t-sa">🌙 Sobreaviso ${hm(d.sa_min)}</span>`);
+  if (d.sa_noite) x.push(saTag(d));
   if (d.incompleto) x.push(`<span class="tag t-inc">⚠ ${d.incompleto==='sem marcação'?'Sem marcação':'Ponto incompleto'}</span>`);
   if (d.aud_tol) x.push(`<span class="tag t-aud" title="Marcações dentro da tolerância do RH (até 5 min por marcação, 10 min no dia, almoço cumprido), mas o Quark apontou ${hm(d.aud_tol)} de HE.">⚠ Auditar Quark – erro de tolerância</span>`);
   return x.join(' ');
@@ -803,7 +868,9 @@ async function vMinhas(){
         <div class="l">horas a menos no mês</div></div>
     </div>
     ${nInc?`<div class="note">⚠ ${nInc===1?'Há 1 dia':'Há '+nInc+' dias'} com ponto incompleto neste mês. Justifique no Quark e avise seu superior: enquanto a marcação não for acertada, as horas faltantes contam como horas a menos.</div>`:''}
-    ${eu.sa_min?`<div class="note" style="background:#E7EEFA;color:#1D4E89">🌙 Sobreaviso no mês: <b>${hm(eu.sa_min)}</b> à disposição${eu.acion_min?` · ${hm(eu.acion_min)} de acionamento, já somadas às horas extras`:''}.</div>`:''}
+    ${eu.sa_min||eu.sa_pend_dias?`<div class="note" style="background:#E7EEFA;color:#1D4E89">🌙 Sobreaviso no mês: <b>${hm(eu.sa_min)}</b> à disposição
+      em ${eu.sa_dias||0} dia(s) de escala${eu.acion_min?` · ${hm(eu.acion_min)} de acionamento, já somadas às horas extras`:''}.
+      ${eu.sa_pend_dias?`<b>${eu.sa_pend_dias} dia(s) ainda sem apurar</b> por falta de informação — não estão nesse total.`:''}</div>`:''}
     ${eu.saldo>0?`<div class="note">Cada hora extra vira folga com bônus: 1h vale ${hmF(fat50())} (dia útil), 1h45 (sábado ou após a 2ª hora) ou 2h (domingo/feriado). O que não for compensado até o fim do mês é pago.</div>`:''}
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px">
@@ -1048,6 +1115,11 @@ async function detalhe(p){
       <h3 style="margin-top:10px">Dias com HE ou compensação</h3>
       ${dias.some(d=>d.aud_tol)?`<div class="note" style="background:#EFE3FA;color:#5B2A86">⚠ ${dias.filter(d=>d.aud_tol).length} dia(s) dentro da tolerância de ponto em que o Quark apontou HE (${hm(dias.reduce((s,d)=>s+(d.aud_tol||0),0))}). Peça ao RH para auditar no Quark. Até lá, essas horas seguem contando como estão no ponto.</div>`:''}
       ${ev.length?cabDias():''}${ev.map(d=>diaHTML(d, extraDia(d))).join('')||'<p class="muted">Nada neste mês.</p>'}
+      ${dias.some(d=>d.sa_noite)?`<h3 style="margin-top:14px">Conferência do sobreaviso</h3>
+        <div class="sub" style="margin:-4px 0 8px">Disponibilidade da escala menos a HE a descontar. Em <b>dia útil</b> desconta a HE inteira
+          (a jornada já foi cumprida e já está fora da HE). Em <b>sábado, domingo e feriado</b> as primeiras horas equivalentes à
+          jornada ficam preservadas como plantão e só o excedente abate.</div>
+        <div style="overflow-x:auto">${saTabela(dias.filter(d=>d.sa_noite))}</div>`:''}
       ${acs.length?`<h3 style="margin-top:14px">Acionamentos de sobreaviso</h3>${acs.map(a=>`<div class="pend"><b>${fmtDH(a.inicio)} → ${fmtDH(a.fim)}</b>
         <span class="tag t-sa">noite de ${a.data.split('-').reverse().slice(0,2).join('/')}</span>
         <div class="sub">${esc(a.motivo||'sem motivo informado')}${a.registrado_por?' · registrado por '+esc(a.registrado_por):''}</div>
@@ -1237,6 +1309,12 @@ function imprimir(p, dias, auts){
         <td>${(d.noturna+d.hn)?hm(d.noturna+d.hn):''}</td><td>${d.desconto&&!d.abonado?hm(d.desconto):''}</td>
         <td class="l">${esc(obsDia(d))}</td></tr>`).join('')}
     </tbody></table>`:'<p>Nenhuma hora extra ou compensação na competência.</p>'}
+    ${dias.some(d=>d.sa_noite)?`<h3>Conferência do sobreaviso</h3>
+    ${saTabela(dias.filter(d=>d.sa_noite))}
+    <p class="nota">Disponibilidade é a quantidade de horas de sobreaviso previstas na escala do dia (14h ou 24h), antes do desconto da hora extra.
+      Em dia útil a jornada normal já foi cumprida e já está fora da HE, então toda a HE do dia abate o sobreaviso. Em sábado, domingo e feriado
+      não há jornada a cumprir: as primeiras horas equivalentes à jornada ficam preservadas como plantão e só o que passa delas abate.
+      Nenhum saldo fica negativo. Dia pendente é dia em que falta informação para fechar a conta, e por isso não entra no total.</p>`:''}
     ${auts.filter(a=>a.status==='autorizada').length?`<h3>Horas extras autorizadas</h3>
     <table><thead><tr><th class="l">Data</th><th class="l">Horário</th><th class="l">Motivo</th><th class="l">Autorizado por</th></tr></thead><tbody>
       ${auts.filter(a=>a.status==='autorizada').map(a=>`<tr><td class="l">${dt(a.data)}</td><td class="l">${a.inicio.slice(0,5)}–${a.fim.slice(0,5)}</td><td class="l">${esc(a.motivo)}</td>
@@ -1307,9 +1385,19 @@ function manualHTML(papel, rhFlag){
         <li>Acompanhe: ${T('Aguardando','t-wait')} ${T('Autorizada','t-ok')} ${T('Negada','t-no')}. Enquanto aguarda, dá para ${B('Cancelar')}.</li></ol>`),
     sec('5. Sobreaviso (contrato CESAN)', `
       <p>Quem está na escala fica <b>de sobreaviso à noite</b>: das 17:30 até as 07:30 do dia seguinte. No fim de semana, a dupla de plantão trabalha das 07:30 às 17:30 e fica de sobreaviso à noite.</p>
-      <p>O dia de escala tem um <b>saldo de 14h</b> de sobreaviso (a janela das 17:30 às 07:30). O que desconta esse saldo depende do dia:</p>
-      <ul><li><b>Dia útil:</b> a pessoa já tem a jornada dela (8h48). O saldo de 14h só é descontado <b>quando ela é acionada</b> — ou seja, quando trabalha em cima do dia que já cumpriu.</li>
-        <li><b>Sábado, domingo e feriado:</b> não há jornada a cumprir. O saldo é o mesmo 14h, mas <b>qualquer hora trabalhada já sai dele</b>, inclusive o plantão das 07:30 às 17:30. Ex.: plantão de 8h47 num sábado de escala &rarr; 14h00 − 8h47 = <b>5h13</b> de sobreaviso.</li></ul>
+      <p>Cada dia de escala tem uma <b>disponibilidade</b>: a quantidade de horas de sobreaviso previstas no dia, <b>antes</b> do desconto da hora extra.
+        São <b>14h</b> ou <b>24h</b>, e o painel mostra qual é em cada dia da grade da aba Sobreaviso.</p>
+      <ul><li><b>Dia útil:</b> 14h para todo mundo.</li>
+        <li><b>Sábado, domingo e feriado:</b> 24h para quem está na escala da <b>oficina</b> e para quem tem a marca de 24h no cadastro (na planilha do RH, os <b>supervisores</b>); 14h para os demais.</li></ul>
+      <p>O que sai dessa disponibilidade é a <b>hora extra do próprio dia</b>, e isso depende do tipo de dia:</p>
+      <ul><li><b>Dia útil:</b> a jornada normal já foi cumprida e já está fora da HE, então <b>toda a HE do dia desconta</b>.
+          Ex.: 5h20 de HE num dia útil de escala &rarr; 14h00 − 5h20 = <b>8h40</b> de sobreaviso. Ter jornada de 8h48 não muda isso.</li>
+        <li><b>Sábado, domingo e feriado:</b> não há jornada a cumprir, então as <b>primeiras horas equivalentes à jornada</b> ficam preservadas como <b>plantão</b> e só o que passa delas desconta.
+          Ex.: plantão de 8h45 num sábado, com jornada de 8h48 &rarr; desconto zero, <b>14h00</b> de sobreaviso. Já 10h de trabalho &rarr; 14h00 − 1h12 = <b>12h48</b>.</li></ul>
+      <p>O saldo nunca fica negativo, e a conta de cada dia aparece aberta na <b>Conferência do sobreaviso</b> (aba Sobreaviso e demonstrativo impresso):
+        disponibilidade, tipo de dia, jornada usada, HE da data, HE a descontar e horas restantes.</p>
+      <p>Quando falta informação para fechar a conta — a disponibilidade não está informada, ou é fim de semana e a pessoa não tem jornada conhecida —
+        o dia fica <b>pendente</b> e <b>não entra em nenhum total</b>, nem no fechamento do RH. O painel não escolhe 14h no seu lugar: quem informa é o RH.</p>
       <ul><li>As horas de sobreaviso <b>sem trabalho</b> são pagas a <b>1/3 da hora</b> (art. 244, §2 da CLT). Essa hora é o <b>salário ÷ 220 sem o adicional de periculosidade</b>: durante o sobreaviso a pessoa não está em condição de risco (Súmula 132, II do TST), então a base é menor do que a da hora extra.</li>
         <li>Se for <b>acionado</b>, o tempo trabalhado vira <b>hora extra</b> do dia da escala e deixa de contar como sobreaviso. Ao terminar, volta a ser sobreaviso até as 07:30.</li>
         <li>No dia seguinte a um acionamento, a jornada fica <b>abonada até 11h depois</b> do fim do acionamento (descanso obrigatório).</li>
@@ -1699,17 +1787,31 @@ function telaEscala(){
       const r = await rpc('he_sobreaviso_importar', {p_token:S.token, p_semana_ini:R.ini,
         p_semana_fim:R.fim, p_arquivo:arquivo, p_linhas:linhas});
       fecharModal(); S.escala = null;
+      /* _29: a importação também apura a disponibilidade (14h/24h) dos dias que
+         já têm ponto; feriado só se conhece pela observação do Quark, então os
+         dias da semana que vem ficam pendentes até o ponto chegar. E conflito de
+         disponibilidade no mesmo lote vem listado, não resolvido no escuro. */
       alertar(`Semana ${fmt(R.ini)} a ${fmt(R.fim)} gravada: ${r.gravadas} registros` +
               (r.apagadas ? ` (substituiu ${r.apagadas} da importação anterior)` : '') +
-              (ids.size < pessoas.length ? `. ${pessoas.length - ids.size} pessoa(s) foram puladas por não ter cadastro.` : '.'));
+              (ids.size < pessoas.length ? `. ${pessoas.length - ids.size} pessoa(s) foram puladas por não ter cadastro.` : '.') +
+              (r.disp_apuradas ? ` Disponibilidade de sobreaviso apurada em ${r.disp_apuradas} dia(s).` : '') +
+              (r.conflitos && r.conflitos.length ? `\n\nATENÇÃO — ${r.conflitos.length} dia(s) vieram com disponibilidade diferente em mais de um bloco e ficaram PENDENTES para conferência:\n` +
+                r.conflitos.map(c => `• ${fmt(c.data)} ${c.nome}: ${c.valores.map(v => v===1440?'24h':v===840?'14h':v+' min').join(' x ')}`).join('\n') : ''));
       await carregar();
     } catch(e){ busy(b, false); b.textContent = 'Confirmar e gravar a semana'; msg('esc-m', e.message); }
   };
 }
 
 async function vSobreaviso(){
-  const marc = await rpc('he_sobreaviso_mes', {p_token:S.token, p_mes:mesData()});
+  /* _29: he_sobreaviso_mes agora traz a disponibilidade (840/1440) e a origem de
+     cada dia; a conferência traz a conta fechada e as pendências do mês. */
+  const [marc, conf] = await Promise.all([
+    rpc('he_sobreaviso_mes', {p_token:S.token, p_mes:mesData()}),
+    rpc('he_sobreaviso_conferencia', {p_token:S.token, p_mes:mesData()})
+  ]);
   const on = new Set(marc.map(e => e.pessoa_id + '|' + e.data));
+  const esc_ = new Map(marc.map(e => [e.pessoa_id + '|' + e.data, e]));
+  const pendentes = conf.filter(c => c.pend).map(saDeConf);
   const [ano, mes] = S.mes.split('-').map(Number), nd = new Date(ano, mes, 0).getDate();
   const dia = i => `${S.mes}-${String(i).padStart(2,'0')}`;
   const dow = i => new Date(ano, mes-1, i).getDay();
@@ -1731,7 +1833,7 @@ async function vSobreaviso(){
         Reimportar a mesma semana <b>substitui</b> a importação anterior.</div>
       <div id="esc-up"></div></div>` : ''}
     <div class="card"><h2>Escala de sobreaviso</h2>
-      <div class="expl">Marque as <b>noites</b> em que cada pessoa fica de sobreaviso. A noite de um dia vai das 17:30 até as 07:30 do dia seguinte
+      <div class="expl">Marque os <b>dias</b> de escala de cada pessoa. A noite de um dia vai das 17:30 até as 07:30 do dia seguinte
         (ex.: marcar a segunda cobre de segunda 17:30 a terça 07:30). Fora do trabalho, essas horas valem 1/3 da hora base do sobreaviso (salário ÷ 220, sem periculosidade).
         Quando houver batida dentro da noite, o app sugere registrar o <b>acionamento</b> no detalhe da pessoa (aba Equipe).</div>
       <div class="sa-bar">
@@ -1744,14 +1846,44 @@ async function vSobreaviso(){
         <span style="font-size:13px">até</span><input class="in" type="date" id="sa-ate" value="${dia(Math.min(5,nd))}">
         <button class="btn p s" id="sa-mk" disabled>Marcar noites</button><button class="btn s" id="sa-dm" disabled>Desmarcar</button>
       </div>
+      ${temRH(S.eu) ? `<div class="sa-bar">
+        <b style="font-size:13px">Disponibilidade do período acima</b>
+        <button class="btn s" id="sa-d14" disabled>14h</button>
+        <button class="btn s" id="sa-d24" disabled>24h</button>
+        <button class="btn s" id="sa-d0" disabled>Voltar para a regra</button>
+      </div>` : ''}
+      <div class="sub" style="margin:6px 0 10px"><b>14</b> / <b>24</b> = horas de sobreaviso previstas no dia, antes do desconto da HE ·
+        <b>?</b> = disponibilidade ainda não informada · fundo escuro = dia de escala. A regra dá <b>14h</b> em dia útil para todo mundo e
+        <b>24h</b> em sábado, domingo e feriado para quem está na oficina ou tem o cadastro de 24h. Passe o mouse para ver a origem.</div>
       <div class="sa-wrap"><table class="sa-t">
         <thead><tr><th class="nm"><input type="checkbox" id="sa-all" title="Selecionar todos da lista"> Nome</th>
           ${Array.from({length:nd},(_,k)=>k+1).map(i=>`<th class="${[0,6].includes(dow(i))?'fds':''}">${i}<br>${DIA[dow(i)][0].toUpperCase()}</th>`).join('')}</tr></thead>
         <tbody>${lista.map(p=>`<tr data-n="${esc(p.nome.toLowerCase())}"><td class="nm"><input type="checkbox" class="sa-sel" value="${p.pessoa_id}"> ${esc(p.nome)}
             <span class="sub" data-cnt="${p.pessoa_id}">${noites(p)?'· '+noites(p)+(noites(p)>1?' noites':' noite'):''}</span></td>
-          ${Array.from({length:nd},(_,k)=>k+1).map(i=>{const k=p.pessoa_id+'|'+dia(i);return `<td class="dd ${on.has(k)?'on':''} ${[0,6].includes(dow(i))?'fds':''}" data-k="${k}" title="${esc(p.nome)} · noite de ${i}/${mes}">${on.has(k)?'🌙':''}</td>`;}).join('')}</tr>`).join('')
+          ${Array.from({length:nd},(_,k)=>k+1).map(i=>{const k=p.pessoa_id+'|'+dia(i), e=esc_.get(k);
+            const t = [`${p.nome} · noite de ${i}/${mes}`];
+            if (e) { t.push(e.tipo === 'PLANTAO' ? 'plantão' : 'sobreaviso');
+              t.push(e.disp_min ? `disponibilidade ${saDisp(e.disp_min)} (${SA_ORIG[e.disp_origem]||'origem não registrada'})`
+                                : 'disponibilidade pendente: informe 14h ou 24h'); }
+            return `<td class="dd ${on.has(k)?'on':''} ${[0,6].includes(dow(i))?'fds':''}${e&&!e.disp_min?' sa-pd':''}" data-k="${k}"
+              title="${esc(t.join(' · '))}">${!e?'':e.disp_min===1440?'24':e.disp_min===840?'14':'?'}</td>`;}).join('')}</tr>`).join('')
           || `<tr><td class="nm muted" style="padding:12px">Ninguém na lista.</td></tr>`}</tbody></table></div>
       <div id="sa-m"></div>
+    </div>
+    <div class="card"><h2>Conferência do sobreaviso do mês</h2>
+      <div class="expl">A conta de cada dia de escala, aberta: <b>disponibilidade</b> prevista (14h ou 24h) menos a <b>HE a descontar</b>.
+        Em <b>dia útil</b> desconta a HE inteira — a jornada já foi cumprida e já está fora da HE. Em <b>sábado, domingo e feriado</b>
+        não há jornada a cumprir: as primeiras horas equivalentes à jornada ficam preservadas como <b>plantão</b> e só o excedente abate.
+        Nenhum saldo fica negativo, e o <b>1/3</b> é pago sobre as horas que restam.</div>
+      ${pendentes.length ? `<div class="note" style="background:#FDEBC8;color:#8A5300">
+        <b>${pendentes.length} dia(s) de escala sem a conta fechada</b> — essas horas <b>não entram</b> em nenhum total do mês,
+        nem no fechamento do RH. Resolva cada uma e o valor aparece.
+        ${temRH(S.eu) ? `<div style="margin-top:8px"><button class="btn s" id="sa-pd14">Informar 14h nos dias pendentes deste mês</button></div>` : ''}</div>
+        <div style="overflow-x:auto">${saTabela(pendentes, {nome:true})}</div>` :
+        '<div class="note" style="background:#E8F3EC;color:#1E6B3A">Nenhuma pendência de sobreaviso neste mês.</div>'}
+      <details style="margin-top:12px"><summary style="cursor:pointer;font-size:13px">Ver a conta de todos os ${conf.length} dia(s) de escala do mês</summary>
+        <div style="overflow-x:auto;margin-top:8px">${saTabela(conf.map(saDeConf), {nome:true})}</div></details>
+      <div id="sa-cm"></div>
     </div>`;
   ligarFiltro(vSobreaviso);
   if ($('b-esc-pdf')) {
@@ -1766,7 +1898,8 @@ async function vSobreaviso(){
   const sel = () => [...document.querySelectorAll('.sa-sel:checked')].map(i => i.value);
   const atualiza = () => { const n = sel().length;
     $('sa-n').textContent = n ? n + (n===1?' pessoa selecionada':' pessoas selecionadas') : 'Marque pessoas na lista para aplicar um período';
-    $('sa-mk').disabled = $('sa-dm').disabled = !n; };
+    $('sa-mk').disabled = $('sa-dm').disabled = !n;
+    ['sa-d14','sa-d24','sa-d0'].forEach(k => { if ($(k)) $(k).disabled = !n; }); };
   document.querySelectorAll('.sa-sel').forEach(i => i.onchange = atualiza);
   $('sa-all').onchange = () => { document.querySelectorAll('.sa-t tbody tr[data-n]').forEach(tr => {
     if (tr.style.display !== 'none') tr.querySelector('.sa-sel').checked = $('sa-all').checked; }); atualiza(); };
@@ -1777,12 +1910,40 @@ async function vSobreaviso(){
     catch(e){ msg('sa-m', e.message); }
   };
   $('sa-mk').onclick = () => lote(true); $('sa-dm').onclick = () => lote(false);
+  /* _29: disponibilidade do período, gravada como informada pelo RH. 'Voltar
+     para a regra' apaga a marca manual e deixa a derivação preencher de novo. */
+  const loteDisp = async d => {
+    const ids = sel(), de = $('sa-de').value, ate = $('sa-ate').value;
+    if (!de || !ate || ate < de) return msg('sa-m', 'Confira o período.');
+    if (!confirm(d === null ? `Apagar a disponibilidade informada à mão de ${ids.length} pessoa(s) entre ${de.split('-').reverse().join('/')} e ${ate.split('-').reverse().join('/')} e voltar para a regra?`
+      : `Gravar ${d === 1440 ? '24h' : '14h'} de disponibilidade para ${ids.length} pessoa(s) em todos os dias de escala entre ${de.split('-').reverse().join('/')} e ${ate.split('-').reverse().join('/')}?`)) return;
+    try { const n = await rpc('he_sobreaviso_disp', {p_token:S.token, p_pessoas:ids, p_de:de, p_ate:ate, p_disp:d});
+      alertar(`${n} dia(s) de escala atualizado(s).`); await carregar(); }
+    catch(e){ msg('sa-m', e.message); }
+  };
+  if ($('sa-d14')) $('sa-d14').onclick = () => loteDisp(840);
+  if ($('sa-d24')) $('sa-d24').onclick = () => loteDisp(1440);
+  if ($('sa-d0'))  $('sa-d0').onclick  = () => loteDisp(null);
+  /* resolve a fila de pendências do mês de uma vez, SÓ nos dias sem valor:
+     quem já está certo (inclusive os de 24h) não é tocado */
+  if ($('sa-pd14')) $('sa-pd14').onclick = async () => {
+    if (!confirm(`Informar 14h de disponibilidade nos ${pendentes.length} dia(s) pendentes deste mês.\n\nOs dias que já têm disponibilidade não são alterados. Fica registrado como informado pelo RH.`)) return;
+    const [a, m] = S.mes.split('-'), ult = new Date(+a, +m, 0).getDate();
+    try { const n = await rpc('he_sobreaviso_disp', {p_token:S.token, p_pessoas:null,
+        p_de:`${S.mes}-01`, p_ate:`${S.mes}-${String(ult).padStart(2,'0')}`, p_disp:840, p_so_pendentes:true});
+      alertar(`${n} dia(s) de escala passaram a ter 14h de disponibilidade.`); await carregar(); }
+    catch(e){ msg('sa-cm', e.message); }
+  };
   document.querySelectorAll('td.dd').forEach(td => td.onclick = async () => {
     const [pid, d] = td.dataset.k.split('|'), marcar = !td.classList.contains('on');
     td.classList.add('busy');
     try {
       await rpc('he_sobreaviso_marcar', {p_token:S.token, p_pessoas:[pid], p_de:d, p_ate:d, p_marcar:marcar});
-      td.classList.toggle('on', marcar); td.textContent = marcar ? '🌙' : '';
+      /* _29: a disponibilidade do dia novo só se conhece depois da apuração
+         (o feriado vem da observação do Quark), então a célula mostra '?' até
+         a tela recarregar. */
+      td.classList.toggle('on', marcar); td.classList.toggle('sa-pd', marcar);
+      td.textContent = marcar ? '?' : '';
       marcar ? on.add(td.dataset.k) : on.delete(td.dataset.k);
       const n = [...on].filter(k => k.startsWith(pid+'|') && k.slice(37,44) === S.mes).length;
       document.querySelector(`[data-cnt="${pid}"]`).textContent = n ? '· '+n+(n>1?' noites':' noite') : '';
@@ -1814,7 +1975,9 @@ function rubricas(r, ordem){
   return out;
 }
 function vRH(){
-  const base = S.resumo.filter(r => r.normalizado > 0 || r.hn > 0 || r.noturna > 0 || r.sa_min > 0);
+  /* _29: quem tem dia de escala pendente entra na lista mesmo com sa_min 0 —
+     senão a pendência desaparece justo na tela que fecha a folha. */
+  const base = S.resumo.filter(r => r.normalizado > 0 || r.hn > 0 || r.noturna > 0 || r.sa_min > 0 || r.sa_pend_dias > 0);
   const rows = filtrar(base);
   const calc = rows.map(r => {
     const p = rubricas(r, S.ordem), hb = r.hora_base, hbsa = r.hora_base_sa;
@@ -1841,7 +2004,7 @@ function vRH(){
   const linhaRH = c => `<tr class="click" data-r="${calc.indexOf(c)}">
           <td class="l">${esc(c.nome)}<div class="sub">${esc(c.cargo||c.empresa||'')}</div></td>
           <td data-l="HE ${pct50()}">${hm(c.he50)}</td><td data-l="HE 75%">${hm(c.he75)}</td><td data-l="HE 100%">${hm(c.he100)}</td><td data-l="Gerado">${hm(c.normalizado)}${c.acion_min?`<div class="sub">acion. ${hm(c.acion_min)}</div>`:''}</td><td data-l="Compensado" class="minus">${hm(c.compensado)}</td>
-          <td data-l="Pagar ${pct50()}"><b>${hm(c.p.he50)}</b></td><td data-l="Pagar 75%"><b>${hm(c.p.he75)}</b></td><td data-l="Pagar 100%"><b>${hm(c.p.he100)}</b></td><td data-l="Noturno">${hm(c.not)}${c.not?`<div class="sub">ref. ${hm(c.notR)}</div>`:''}</td><td data-l="Sobreaviso">${c.sa_min?hm(c.sa_min):'—'}</td>
+          <td data-l="Pagar ${pct50()}"><b>${hm(c.p.he50)}</b></td><td data-l="Pagar 75%"><b>${hm(c.p.he75)}</b></td><td data-l="Pagar 100%"><b>${hm(c.p.he100)}</b></td><td data-l="Noturno">${hm(c.not)}${c.not?`<div class="sub">ref. ${hm(c.notR)}</div>`:''}</td><td data-l="Sobreaviso">${c.sa_min?hm(c.sa_min):'—'}${c.sa_pend_dias?`<div class="sub"><span class="tag t-wait" title="${esc(c.sa_pend_dias+' dia(s) de escala sem a conta fechada. Essas horas não estão neste valor. Resolva na aba Sobreaviso.')}">${c.sa_pend_dias} dia(s) a apurar</span></div>`:c.sa_min?`<div class="sub">${c.sa_dias} dia(s) · desc. ${hm(c.sa_desc_min||0)}</div>`:''}</td>
           <td data-l="Total"><b>${c.total!=null?brl(c.total):'—'}</b><div class="sub">${c.hora_base?'hora '+brl(+c.hora_base):'<span class="tag t-wait">cadastrar hora base</span>'}${c.sa_min&&c.hora_base?(c.hora_base_sa?'<br>sobreaviso '+brl(+c.hora_base_sa):'<br><span class="tag t-wait">hora base do sobreaviso</span>'):''}</div></td></tr>`;
   const corpoRH = usaFiltro()
     ? porSetor(calc).map(([k,cs]) => cabGrupo('rh:'+k, 12, k, `${cs.length} pessoas · saldo ${hm(cs.reduce((s,c)=>s+c.saldo,0))} · ${brl(cs.reduce((s,c)=>s+(c.total||0),0))}`) + cs.map(c => linhaDoGrupo('rh:'+k, linhaRH(c))).join('')).join('')
@@ -1863,6 +2026,8 @@ function vRH(){
       <div class="st"><div class="l">Compensado</div><div class="v minus">${hm(sum(c=>c.compensado))}</div></div>
       <div class="st"><div class="l">Saldo a pagar (h normais)</div><div class="v plus">${hm(sum(c=>c.saldo))}</div></div>
       <div class="st"><div class="l">Total a pagar</div><div class="v">${brl(sum(c=>c.total))}</div><div class="l">${semHB?semHB+' sem hora base cadastrada':semSA?semSA+' sem hora base do sobreaviso':'HE + adicional noturno + sobreaviso'}</div></div>
+      ${sum(c=>c.sa_min)||sum(c=>c.sa_pend_dias)?`<div class="st ${sum(c=>c.sa_pend_dias)?'warn':''}"><div class="l">Sobreaviso apurado</div><div class="v">${hm(sum(c=>c.sa_min))}</div>
+        <div class="l">${sum(c=>c.sa_dias)} dia(s) de escala${sum(c=>c.sa_pend_dias)?` · <b>${sum(c=>c.sa_pend_dias)} dia(s) a apurar, fora deste total</b>`:''}</div></div>`:''}
     </div>
     <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
       <h2 style="margin:0">Fechamento de ${new Date(S.mes+'-15').toLocaleDateString('pt-BR',{month:'long',year:'numeric'})}${usaFiltro()&&S.f.g!=='TODOS'?' · '+S.f.g+(S.f.g==='I9 MATRIZ'&&S.f.eng?' · Engenharia':''):''}</h2>
@@ -1886,7 +2051,10 @@ function vRH(){
         <div style="margin-top:6px">${calc.filter(c=>c.negMin).map(c=>`${esc(c.nome)} <b>${hm(c.negMin)}</b>`).join(' · ')}</div></div>`:''}
       <p class="sub" style="margin-top:8px">Clique em uma pessoa para ver os dias e imprimir o relatório individual.
         Para imprimir o de quem não aparece aqui, use a aba ${temRH(S.eu)?'Pessoas':'Equipe'}.</p>
-      <p class="sub" style="margin-top:4px">Sobreaviso = horas da noite de escala sem trabalho, pagas a <b>1/3 da hora base do sobreaviso</b>, que é <b>salário ÷ 220 sem o adicional de periculosidade</b> (Súmula 132, II do TST: nas horas de sobreaviso a pessoa não está em condição de risco). É base diferente da da HE, que leva periculosidade e insalubridade. As horas de acionamento já estão nas colunas de HE e são pagas pela base da HE ("acion." mostra quanto da folga gerada veio delas; o CSV traz o detalhe por faixa).</p>
+      <p class="sub" style="margin-top:4px">Sobreaviso = <b>disponibilidade</b> prevista na escala do dia (14h ou 24h) <b>menos a HE a descontar</b> — em dia útil a HE inteira,
+        em sábado, domingo e feriado só o que passa da jornada (as primeiras horas ficam preservadas como plantão). A conta de cada dia está aberta na aba <b>Sobreaviso</b>
+        e no demonstrativo impresso. Dia de escala <b>a apurar</b> é dia em que falta informação para fechar a conta: não está nesta coluna nem no total, e aparece avisado.
+        Essas horas são pagas a <b>1/3 da hora base do sobreaviso</b>, que é <b>salário ÷ 220 sem o adicional de periculosidade</b> (Súmula 132, II do TST: nas horas de sobreaviso a pessoa não está em condição de risco). É base diferente da da HE, que leva periculosidade e insalubridade. As horas de acionamento já estão nas colunas de HE e são pagas pela base da HE ("acion." mostra quanto da folga gerada veio delas; o CSV traz o detalhe por faixa).</p>
       <p class="sub" style="margin-top:4px">Noturno = horas noturnas da jornada + noturnas dentro da HE (coluna H.N. do Quark). A coluna mostra as horas do ponto e, embaixo, a <b>referência</b>: entre 22h e 5h cada <b>52min30</b> trabalhados contam como 1 hora (art. 73, §1 da CLT), então as horas reais são multiplicadas por 60 ÷ 52,5 (+14,29%) e o <b>adicional de 20% incide sobre essa referência</b> — é assim que a folha calcula (conferido ao minuto no espelho de out/2026: 1h03 → 1,12; 6h07 → 6,59). Atrasos além do saldo de HE são desconto comum de folha e não entram aqui.</p>
     </div>`;
   document.querySelectorAll('tr[data-r]').forEach(tr => tr.onclick = () => detalhe(calc[+tr.dataset.r]));
@@ -1899,12 +2067,14 @@ function vRH(){
   $('b-csv').onclick = () => {
     const h = ['Nome','Empresa','Grupo','Setor','HE50 (h)','HE75 (h)','HE100 (h)','Gerado (h normais)','Compensado (h normais)',
       'Pagar HE50 (h)','Pagar HE75 (h)','Pagar HE100 (h)','Noturno (h)','Noturno referência (h, 52min30)','Acionamento HE50 (h)','Acionamento HE75 (h)','Acionamento HE100 (h)','Acionamento noturno (h)',
-      'Sobreaviso (h)','Hora base','Hora base sobreaviso','Valor HE50','Valor HE75','Valor HE100','Adic. noturno','Valor sobreaviso (1/3)','Total',
+      'Sobreaviso (h)','Dias de escala','Disponibilidade dos dias apurados (h)','HE descontada do sobreaviso (h)','Dias de escala a apurar',
+      'Hora base','Hora base sobreaviso','Valor HE50','Valor HE75','Valor HE100','Adic. noturno','Valor sobreaviso (1/3)','Total',
       'Dias com HE não autorizada','HE não autorizada (h)','HE não autorizada (R$)'];
     const n = v => (v/60).toFixed(2).replace('.',','), r2 = v => v==null?'':v.toFixed(2).replace('.',',');
     const L = calc.map(c => [c.nome, c.empresa||'', grupo(c.empresa), c.setor||'', n(c.he50), n(c.he75), n(c.he100), n(c.normalizado), n(c.compensado),
       n(c.p.he50), n(c.p.he75), n(c.p.he100), n(c.not), n(c.notR), n(c.acion_he50||0), n(c.acion_he75||0), n(c.acion_he100||0), n(c.acion_not||0),
-      n(c.sa_min||0), c.hora_base?r2(+c.hora_base):'', c.hora_base_sa?r2(+c.hora_base_sa):'',
+      n(c.sa_min||0), c.sa_dias||0, n(c.sa_disp_min||0), n(c.sa_desc_min||0), c.sa_pend_dias||0,
+      c.hora_base?r2(+c.hora_base):'', c.hora_base_sa?r2(+c.hora_base_sa):'',
       r2(c.val?.he50), r2(c.val?.he75), r2(c.val?.he100), r2(c.val?.not), r2(c.val?.sa), r2(c.total),
       c.dias_negados||0, n(c.negMin||0), r2(c.negR)]);
     const csv = '﻿' + [h, ...L].map(l => l.map(x => `"${String(x).replace(/"/g,'""')}"`).join(';')).join('\r\n');
@@ -2917,6 +3087,10 @@ function editar(p, opSup, opPap, adm){
       <div><label>Hora base (R$)</label><input class="in" id="e-hb" inputmode="decimal" value="${p.hora_base??''}" placeholder="25,00"></div></div>
     <div><label>Hora base do sobreaviso (R$)</label><input class="in" id="e-hbsa" inputmode="decimal" value="${p.hora_base_sa??''}" placeholder="18,00">
       <div class="sub" style="margin:-6px 0 10px">Salário ÷ 220, <b>sem</b> o adicional de periculosidade (Súmula 132, II do TST). O painel aplica o 1/3 em cima disso. A hora base de cima, com periculosidade e insalubridade, continua valendo para hora extra, adicional noturno e acionamento.</div></div>
+    <label class="gopt"><input type="checkbox" id="e-sa24" ${p.sa_24h?'checked':''}><div><b>24h de sobreaviso em sábado, domingo e feriado</b>
+      <div class="sub">Em <b>dia útil todo mundo tem 14h</b>; isto vale só para os dias sem jornada. Marque para quem o RH paga 24h —
+        na planilha do RH são os <b>supervisores</b>. Quem está na escala da <b>oficina</b> já ganha as 24h pela regional, sem precisar desta marca.
+        Mudar aqui <b>não reescreve</b> os dias já apurados: use <i>Voltar para a regra</i> na aba Sobreaviso para refazer um período.</div></div></label>
     <button class="btn p w" id="e-ok">Salvar</button>
     ${adm&&p.status==='sem_acesso'?'<button class="btn ok w" id="e-conv">Gerar convite para esta pessoa</button>':''}
     ${adm&&p.papel!=='admin'?`<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
@@ -2933,6 +3107,7 @@ function editar(p, opSup, opPap, adm){
         p_matricula: $('e-mat').value.trim() || null, p_hora_base: hb ? +hb : null,
         /* 0 apaga; nulo mantém o que está lá (ver comentário na migração _23) */
         p_hora_base_sa: hbsa ? +hbsa : (p.hora_base_sa != null ? 0 : null),
+        p_sa_24h: $('e-sa24').checked,          /* _29 */
         ...(adm ? {p_setor: $('e-set').value || null, p_telefone: $('e-tel').value.trim()} : {})});
       if ($('e-rh') && $('e-rh').checked !== !!p.acesso_rh)
         await rpc('he_admin_acesso', {p_token:S.token, p_pessoa:p.id, p_acao:$('e-rh').checked?'rh_on':'rh_off'});
