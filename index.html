@@ -457,6 +457,7 @@ const CHEFIA = [...LIDER, 'diretor'];
    Mesma ideia da REV. de um projeto: a data e o que mudou, visivel no
    cabecalho. Entrada nova vai SEMPRE no topo; REV e' a primeira.           */
 const REVISOES = [
+  ['2026.12.16', 'Mandar grupo para outro líder: na aba Equipe, escolha um grupo e use "Mandar para…". Vai uma cópia, e cada um vê só a parte da própria equipe. A tela mostra antes quantas pessoas cada um enxergaria e não manda para quem não veria ninguém. A cópia se corrige sozinha: quem for desligado sai de todas elas de uma vez'],
   ['2026.12.15', 'Desligamento com data: quadro e acesso viram coisas separadas. Quem sai fecha o mês normalmente, some das listagens no mês seguinte, cai dos grupos sozinho e perde o acesso. Aviso quando um líder fora do quadro ainda tem equipe apontando para ele'],
   ['2026.12.11', 'Sobreaviso = disponibilidade da escala (14h ou 24h) menos a HE a descontar, com a conta de cada dia aberta na Conferência. Pendência que só espera o ponto chegar fica separada da que precisa do RH'],
   ['2026.12.08', 'Negativa em lote dos dias de almoço não registrado, por pessoa, conferindo a lista antes de gravar'],
@@ -975,7 +976,7 @@ function vEquipe(){
         ${S.grupos.map(x=>`<option value="${x.id}" ${x.id===S.grupoId?'selected':''}>${esc(x.nome)} (${x.pessoas.length})</option>`).join('')}</select>`:''}
       ${selEq.length?`<span class="info">Indicadores de <b>${selEq.length}</b> de ${eq.length} pessoas${g?` · grupo <b>${esc(g.nome)}</b>${alterado?' (alterado)':''}`:''}</span>
         <label class="info" style="display:flex;gap:5px;align-items:center;margin:0"><input type="checkbox" id="g-so" ${S.soSel?'checked':''}> só os selecionados na tabela</label>
-        ${S.grupos?(g?`${alterado?'<button class="btn p s" id="g-upd">Salvar alterações no grupo</button>':''}<button class="btn s" id="g-ren">Renomear</button><button class="btn s" id="g-new">Salvar como novo grupo</button>${S.grupos.length>1?'<button class="btn s" id="g-add">Adicionar a outro grupo</button>':''}<button class="btn no s" id="g-del">Excluir grupo</button>`
+        ${S.grupos?(g?`${alterado?'<button class="btn p s" id="g-upd">Salvar alterações no grupo</button>':''}<button class="btn s" id="g-ren">Renomear</button><button class="btn s" id="g-snd">Mandar para…</button><button class="btn s" id="g-new">Salvar como novo grupo</button>${S.grupos.length>1?'<button class="btn s" id="g-add">Adicionar a outro grupo</button>':''}<button class="btn no s" id="g-del">Excluir grupo</button>`
           :`${S.grupos.length?'<button class="btn p s" id="g-add">Adicionar a um grupo</button><button class="btn s" id="g-new">Criar novo grupo</button>':'<button class="btn p s" id="g-new">Salvar como grupo</button>'}`):''}
         <button class="lnk2" id="g-clr">Limpar seleção</button>`
       :`<span class="info">Marque pessoas na tabela para ver os indicadores só delas${S.grupos?' e salvar como grupo (ex.: um por contrato)':''}.</span>`}
@@ -1026,6 +1027,7 @@ function vEquipe(){
   if ($('g-new')) $('g-new').onclick = () => nomeGrupo(null, '');
   if ($('g-add')) $('g-add').onclick = () => addAoGrupo(S.grupoId);
   if ($('g-ren')) $('g-ren').onclick = () => nomeGrupo(g, g.nome);
+  if ($('g-snd')) $('g-snd').onclick = () => mandarGrupo(g, alterado);
   if ($('g-upd')) $('g-upd').onclick = () => salvarGrupo(g.id, g.nome);
   if ($('g-del')) $('g-del').onclick = async () => {
     if (!confirm(`Excluir o grupo "${g.nome}"? As pessoas não são afetadas.`)) return;
@@ -1039,6 +1041,73 @@ function vEquipe(){
   if ($('b-eq')) { $('b-eq').oninput = () => { S.busca = $('b-eq').value; buscar(); }; if (S.busca) buscar(); }
   ligarFiltro(vEquipe);
   ligarGrupos('ge', porSetor(lista).map(([k]) => 'eq:'+k));
+}
+/* Mandar uma CÓPIA do grupo para outro líder (_32).
+   A cópia guarda a lista inteira e quem mostra o recorte é o `he_grupos`, na
+   leitura — então ela se mantém certa sozinha: quem for desligado cai de todas
+   as cópias ao mesmo tempo, sem ninguém manter nada. Por isso aqui é cópia no
+   banco e não exportação de arquivo, que congelaria no dia em que foi gerada.
+   Quem decide o que cada destino veria é o banco, nas duas pontas (a prévia do
+   `he_grupo_destinos` e a gravação do `he_grupo_copiar` fazem a mesma conta),
+   para a régua de visibilidade não existir também aqui no JS. */
+const SIT = {
+  COPIADO:      ['t-ok',   'copiado'],
+  ATUALIZADO:   ['t-ok',   'atualizado'],
+  JA_EXISTE:    ['t-wait', 'já tinha um grupo com esse nome'],
+  VAZIO:        ['t-gray', 'não veria ninguém do grupo'],
+  FORA:         ['t-no',   'fora do quadro ou com acesso bloqueado'],
+  MESMA_PESSOA: ['t-gray', 'é você']
+};
+async function mandarGrupo(g, alterado){
+  const cab = `<div class="md-h"><h2 style="margin:0">Mandar grupo</h2><button class="x-btn" data-close>×</button></div>`;
+  modal(cab + '<div class="loading">Carregando…</div>');
+  let ds;
+  try { ds = await rpc('he_grupo_destinos', {p_token:S.token, p_grupo:g.id}); }
+  catch(e){ return modal(cab + `<div class="msg e">${esc(e.message)}</div>`); }
+
+  const uteis = ds.filter(d => d.ve > 0), nada = ds.filter(d => !d.ve);
+  if (!uteis.length) return modal(cab +
+    `<p class="sub">Nenhum líder que você enxerga veria alguém de <b>${esc(g.nome)}</b>, então não há para quem mandar.</p>
+     <p class="sub">Cada pessoa só vê a própria equipe, e as deste grupo respondem a outra pessoa.</p>`);
+
+  const total = uteis[0].total;
+  modal(cab +
+    `<p class="sub">Manda uma cópia de <b>${esc(g.nome)}</b> (${total} pessoa${total===1?'':'s'}) para quem você marcar.
+      Cada um verá só a parte da própria equipe, e a cópia se corrige sozinha depois — quem for desligado sai de todas elas.</p>
+     ${alterado?'<div class="msg e">Este grupo tem alterações não salvas. Vai a versão salva; feche e use “Salvar alterações no grupo” antes, se quiser mandar a atual.</div>':''}
+     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 6px">
+       <b style="font-size:13px">Para quem mandar</b><button class="lnk2" id="md-all">Marcar todos</button></div>
+     ${uteis.map(d => `<label class="gopt"><input type="checkbox" data-md="${d.pessoa}">
+        <div><b>${esc(d.nome)}</b>${d.tem_grupo?' <span class="tag t-wait">já tem um grupo com esse nome</span>':''}
+        <div class="sub">${PAPEL[d.papel]||esc(d.papel)} · verá ${d.ve} de ${total}${d.status!=='ativo'?' · ainda não ativou o acesso':''}</div></div></label>`).join('')}
+     ${nada.length?`<p class="sub" style="margin:10px 0 0">Outros ${nada.length} líder${nada.length===1?'':'es'} não aparece${nada.length===1?'':'m'} aqui porque não veria${nada.length===1?'':'m'} ninguém deste grupo.</p>`:''}
+     ${uteis.some(d => d.tem_grupo)?`<label style="display:flex;gap:8px;align-items:flex-start;margin:12px 0 4px;font-weight:400">
+       <input type="checkbox" id="md-sub" style="margin-top:3px">
+       <span><b>Substituir</b> o grupo de quem já tem um com esse nome<br><span class="sub">Deixe desmarcado para não mexer no que a pessoa montou. Marque se você mudou o grupo e quer reenviar.</span></span></label>`:''}
+     <button class="btn p w" id="md-ok">Mandar</button><div id="md-m"></div>`);
+
+  $('md-all').onclick = () => { const cks = [...document.querySelectorAll('[data-md]')];
+    const liga = cks.some(c => !c.checked); cks.forEach(c => c.checked = liga);
+    $('md-all').textContent = liga ? 'Desmarcar todos' : 'Marcar todos'; };
+
+  $('md-ok').onclick = async () => {
+    const alvos = [...document.querySelectorAll('[data-md]:checked')].map(c => c.dataset.md);
+    if (!alvos.length) return msg('md-m', 'Marque ao menos uma pessoa.');
+    busy($('md-ok'), true);
+    try {
+      const rel = await rpc('he_grupo_copiar', {p_token:S.token, p_grupos:[g.id], p_destinos:alvos,
+                                                p_substituir: !!($('md-sub')||{}).checked});
+      const n = s => rel.filter(x => x.situacao === s).length;
+      const feitos = n('COPIADO') + n('ATUALIZADO');
+      modal(cab +
+        `<div class="msg o">${feitos?`Grupo mandado para ${feitos} pessoa${feitos===1?'':'s'}.`:'Nada foi copiado.'}</div>
+         ${rel.map(x => { const [cls, txt] = SIT[x.situacao] || ['t-gray', x.situacao];
+            return `<div class="gopt" style="cursor:default"><div><b>${esc(x.destino_nome)}</b>
+              <div class="sub"><span class="tag ${cls}">${txt}</span>${x.situacao==='COPIADO'||x.situacao==='ATUALIZADO'?` ${x.n} pessoa${x.n===1?'':'s'}`:''}</div></div></div>`; }).join('')}
+         ${n('JA_EXISTE')?'<p class="sub">Para trocar o grupo de quem já tinha um com esse nome, mande de novo marcando <b>Substituir</b>.</p>':''}
+         <button class="btn p w" data-close>Fechar</button>`);
+    } catch(e){ msg('md-m', e.message); busy($('md-ok'), false); }
+  };
 }
 /* adicionar a seleção a um grupo existente (opcional: mover, tirando dos outros grupos) */
 function addAoGrupo(exceto){
@@ -1079,7 +1148,7 @@ function addAoGrupo(exceto){
 /* grupos salvos: nome (novo ou renomear) e gravação */
 function nomeGrupo(g, atual){
   modal(`<div class="md-h"><h2 style="margin:0">${g?'Renomear grupo':'Salvar grupo'}</h2><button class="x-btn" data-close>×</button></div>
-    <p class="sub">${S.sel.size} pessoa${S.sel.size>1?'s':''} selecionada${S.sel.size>1?'s':''}. Só você vê seus grupos.</p>
+    <p class="sub">${S.sel.size} pessoa${S.sel.size>1?'s':''} selecionada${S.sel.size>1?'s':''}. O grupo é seu: ninguém mais vê, a menos que você mande uma cópia.</p>
     <label for="gn">Nome do grupo</label><input class="in" id="gn" maxlength="60" value="${esc(atual)}" placeholder="Ex.: Contrato CESAN Norte">
     <button class="btn p w" id="gn-ok">Salvar</button><div id="gn-m"></div>`);
   $('gn').focus();
@@ -1420,7 +1489,7 @@ function manualHTML(papel, rhFlag){
       <p>Mostra só a sua equipe e as equipes abaixo. O número vermelho na aba indica pedidos esperando decisão.</p>
       <ul><li><b>Pedidos para decidir:</b> ${B('Autorizar','ok')} ou ${B('Negar','no')}. Isso vale para quem pediu <b>antes</b>. Para a hora que já foi feita sem pedido, a decisão é dia a dia, no nome da pessoa (abaixo).</li>
         <li><b>Alertas por pessoa:</b> ${T('sem autorização','t-no')} ${T('HE não autorizada','t-no')} ${T('interstício','t-wait')} ${T('pedido','t-gray')} ${T('ponto incompleto','t-inc')} ${T('acionamento a confirmar','t-sa')} ${T('auditar Quark','t-aud')}.</li>
-        <li><b>Selecionar e grupos:</b> marque as caixinhas na tabela da Equipe e os indicadores do topo passam a somar só as pessoas marcadas. Use <b>Salvar como grupo</b> (ex.: um grupo por contrato) e depois é só escolher o grupo no menu. Esqueceu alguém? Marque a pessoa e use <b>Adicionar a um grupo</b>; com <b>Mover</b> ela sai dos outros grupos. Só você vê os seus grupos.</li>
+        <li><b>Selecionar e grupos:</b> marque as caixinhas na tabela da Equipe e os indicadores do topo passam a somar só as pessoas marcadas. Use <b>Salvar como grupo</b> (ex.: um grupo por contrato) e depois é só escolher o grupo no menu. Esqueceu alguém? Marque a pessoa e use <b>Adicionar a um grupo</b>; com <b>Mover</b> ela sai dos outros grupos. Os seus grupos são só seus, mas <b>Mandar para…</b> envia uma cópia para outro líder — ele verá apenas a parte da equipe dele, e a cópia se corrige sozinha: quem for desligado sai dela e da sua ao mesmo tempo.</li>
         <li>${T('⚠ Auditar Quark – erro de tolerância','t-aud')}: as marcações do dia estão dentro da tolerância do RH (até 5 min por marcação, 10 min no dia, almoço cumprido), mas o Quark apontou HE. Peça ao RH para auditar. O app não muda o número: segue o Quark até ele ser corrigido.</li>
         <li>Toque no nome para ver os dias. Ali:
           <ul><li>Cada dia com HE e sem decisão traz ${B('Autorizar','ok')} e ${B('Não autorizar','no')} já com a data preenchida. É o caminho normal: na prática a hora é feita primeiro e a decisão vem depois.</li>
