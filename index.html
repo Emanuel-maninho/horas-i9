@@ -457,6 +457,7 @@ const CHEFIA = [...LIDER, 'diretor'];
    Mesma ideia da REV. de um projeto: a data e o que mudou, visivel no
    cabecalho. Entrada nova vai SEMPRE no topo; REV e' a primeira.           */
 const REVISOES = [
+  ['2026.12.17', 'O aviso de ponto atrasado acende mais cedo: em dia útil, passando de 12h sem carga nova, a linha "sincronizado" fica vermelha. Antes só acendia com 3 dias, e uma rotina que falhasse de manhã passava o dia inteiro sem marca nenhuma'],
   ['2026.12.16', 'Mandar grupo para outro líder: na aba Equipe, escolha um grupo e use "Mandar para…". Vai uma cópia, e cada um vê só a parte da própria equipe. A tela mostra antes quantas pessoas cada um enxergaria e não manda para quem não veria ninguém. A cópia se corrige sozinha: quem for desligado sai de todas elas de uma vez'],
   ['2026.12.15', 'Desligamento com data: quadro e acesso viram coisas separadas. Quem sai fecha o mês normalmente, some das listagens no mês seguinte, cai dos grupos sozinho e perde o acesso. Aviso quando um líder fora do quadro ainda tem equipe apontando para ele'],
   ['2026.12.11', 'Sobreaviso = disponibilidade da escala (14h ou 24h) menos a HE a descontar, com a conta de cada dia aberta na Conferência. Pendência que só espera o ponto chegar fica separada da que precisa do RH'],
@@ -702,13 +703,26 @@ async function pintarSync(){
   const atraso = horas < 1 ? 'agora há pouco'
     : horas < 24 ? 'há ' + Math.round(horas) + 'h'
     : 'há ' + Math.round(horas / 24) + ' dia(s)';
-  // o Quark é carregado em dias úteis; mais de ~3 dias sem carga merece atenção
-  const velho = horas > 72;
+  /* Quando a linha fica vermelha.
+     A rotina do Quark roda várias vezes ao dia, mas a janela da noite é longa
+     por desenho: da última carga da tarde à primeira da manhã passam ~14h. Por
+     isso o corte de 12h vale só em DIA ÚTIL e só das 8h em diante — antes disso
+     o atraso é do desenho, não de falha, e aviso que ninguém pode resolver vira
+     ruído. Fora dessa janela (noite, sábado, domingo) segue valendo o corte de 3
+     dias, que é o que pega micro desligado no fim de semana.
+     Por que isso existe: em 15/12/2026 as cargas das 13:30 e 17:30 falharam — o
+     portal do Quark tinha sido republicado e o robô abria uma tela vazia — e o
+     painel passou a tarde inteira mostrando números das 07:30 sem marca nenhuma,
+     porque 10h de atraso não chegavam perto dos 3 dias. Quem percebeu foi gente,
+     olhando o cabeçalho. */
+  const diaUtil = ag.getDay() >= 1 && ag.getDay() <= 5;
+  const velho = horas > 72 || (diaUtil && ag.getHours() >= 8 && horas > 12);
   const dia = d.ultimo_dia ? d.ultimo_dia.slice(8,10) + '/' + d.ultimo_dia.slice(5,7) : '—';
   el.className = 'sync' + (velho ? ' velho' : '');
   el.title = `O ponto deste app vem do Quark. Última carga: ${quando} (${atraso}).\n`
     + `Último dia com marcação importada: ${dia}.\n`
-    + (velho ? 'Faz mais de 3 dias — confira se a rotina automática rodou antes de comparar com o Quark.'
+    + (horas > 72 ? 'Faz mais de 3 dias — confira se a rotina automática rodou antes de comparar com o Quark.'
+     : velho ? 'Passou de 12h sem carga nova em dia útil — a rotina automática pode ter falhado. Confira o log antes de comparar com o Quark.'
              : 'Comparando com o Quark, qualquer batida lançada depois deste horário ainda não está aqui.');
   el.innerHTML = `<span class="r1">ponto até <b>${dia}</b></span>`
     + `<span class="r2">sincronizado ${esc(quando)}${velho ? ' ⚠' : ''}</span>`;
