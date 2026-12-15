@@ -457,6 +457,7 @@ const CHEFIA = [...LIDER, 'diretor'];
    Mesma ideia da REV. de um projeto: a data e o que mudou, visivel no
    cabecalho. Entrada nova vai SEMPRE no topo; REV e' a primeira.           */
 const REVISOES = [
+  ['2026.12.15', 'Desligamento com data: quadro e acesso viram coisas separadas. Quem sai fecha o mês normalmente, some das listagens no mês seguinte, cai dos grupos sozinho e perde o acesso. Aviso quando um líder fora do quadro ainda tem equipe apontando para ele'],
   ['2026.12.11', 'Sobreaviso = disponibilidade da escala (14h ou 24h) menos a HE a descontar, com a conta de cada dia aberta na Conferência. Pendência que só espera o ponto chegar fica separada da que precisa do RH'],
   ['2026.12.08', 'Negativa em lote dos dias de almoço não registrado, por pessoa, conferindo a lista antes de gravar'],
   ['2026.12.03', 'Sobreaviso: sábado, domingo e feriado passam a abater toda hora trabalhada. Quem mais aparece na foto da batida, e filtro por sinal na Auditoria'],
@@ -514,9 +515,19 @@ function ligarFiltro(redesenhar){
   document.querySelectorAll('.filtro [data-g]').forEach(b => b.onclick = () => { S.f.g = b.dataset.g; salvarFiltro(); redesenhar(); });
   document.querySelectorAll('.filtro [data-eng]').forEach(b => b.onclick = () => { S.f.eng = b.dataset.eng === '1'; salvarFiltro(); redesenhar(); });
 }
-/* líderes possíveis: qualquer pessoa com função de liderança, mesmo antes de ativar o acesso */
+/* _31 — fora do quadro. MESMA regra do banco (migração _31, 4 lugares lá):
+   desligado_em preenchido e JÁ PASSADO. O dia do desligamento ainda conta como
+   dentro, que é o último dia trabalhado; data futura é aviso prévio e não tira
+   ninguém de nada ainda. Quadro e acesso são coisas separadas: `status` cuida
+   de acesso (bloqueado/sem acesso), `desligado_em` cuida de quadro. */
+const hojeISO = () => new Date(Date.now() - new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
+const dataBR = d => d ? d.slice(8,10)+'/'+d.slice(5,7)+'/'+d.slice(0,4) : '';
+const foraDoQuadro = p => !!p && !!p.desligado_em && p.desligado_em < hojeISO();
+
+/* líderes possíveis: qualquer pessoa com função de liderança, mesmo antes de ativar o acesso.
+   Quem saiu do quadro não é oferecido como superior de ninguém (_31). */
 function lideresTodos(excluir){
-  return (S.pessoas||[]).filter(p => p.status !== 'bloqueado' && LIDER.includes(p.papel) && p.id !== excluir)
+  return (S.pessoas||[]).filter(p => p.status !== 'bloqueado' && !foraDoQuadro(p) && LIDER.includes(p.papel) && p.id !== excluir)
     .sort((a,b) => a.nome.localeCompare(b.nome));
 }
 function opcoesSuperior(sel, excluir, vazio){
@@ -574,7 +585,7 @@ function busy(btn, on) { btn.disabled = on; }
 
 /* ════ estado ════ */
 const S = { token:null, eu:null, mes:null, tab:null, resumo:[], pend:[], ordem:'50_primeiro',
-  sel:new Set(), grupoId:null, soSel:false, grupos:null, busca:'' };
+  sel:new Set(), grupoId:null, soSel:false, grupos:null, busca:'', verSaiu:false };
 
 function mesAtual(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'); }
 function mesData(){ return S.mes + '-01'; }
@@ -2863,7 +2874,10 @@ async function vCad(){
   const opSup = (sel, excl) => opcoesSuperior(sel, excl);
   const opPap = (sel) => ['colaborador','supervisor','coordenador','gc'].map(k=>`<option value="${k}" ${k===sel?'selected':''}>${PAPEL[k]}</option>`).join('');
   const pend = ps.filter(p=>p.status==='pendente');
-  const baseCad = ps.filter(p=>p.status!=='pendente');
+  /* _31: quem saiu do quadro sai da lista principal, mas NÃO some do painel —
+     fica atrás do botão "mostrar quem saiu". O histórico continua inteiro. */
+  const saiu = ps.filter(p => p.status!=='pendente' && foraDoQuadro(p));
+  const baseCad = ps.filter(p => p.status!=='pendente' && (S.verSaiu ? true : !foraDoQuadro(p)));
   const filtrados = filtrar(baseCad);
   const setoresPresentes = [...new Set(filtrados.map(p => p.setor || 'Sem setor'))]
     .sort((a,b) => (a==='Sem setor')-(b==='Sem setor') || (SETORES.indexOf(a)+1||500) - (SETORES.indexOf(b)+1||500));
@@ -2881,6 +2895,21 @@ async function vCad(){
     .sort((a,b) => S.ordCad === 'setor' ? (ordS(a.setor) - ordS(b.setor) || a.nome.localeCompare(b.nome)) : a.nome.localeCompare(b.nome));
   const seta = k => S.ordCad === k || (!S.ordCad && k === 'nome') ? ' ▾' : '';
   const cont = s => ps.filter(p=>p.status===s).length;
+  /* Lider bloqueado que ainda tem gente apontando para ele. Bloquear corta o acesso
+     (status + fim da sessao) e NAO mexe em superior_id: a equipe continua pendurada
+     em alguem que nao entra mais no painel, entao ninguem ve nem autoriza a HE dela.
+     So conta 'bloqueado': 'sem_acesso' e' o estado normal de quem ainda nao ativou
+     o login, e a maior parte do cadastro esta assim. */
+  /* _31: desligado com equipe é o mesmo problema do bloqueado, e mais provável —
+     quem sai da empresa quase sempre tinha gente debaixo. Os dois entram aqui. */
+  const semLider = new Map(ps.filter(p => p.status === 'bloqueado' || foraDoQuadro(p))
+    .map(p => [p.id, {nome: p.nome, motivo: foraDoQuadro(p) ? 'desligado em ' + dataBR(p.desligado_em) : 'acesso bloqueado'}]));
+  const bloqs = new Map([...semLider].map(([id, x]) => [id, x.nome]));
+  const orfaos = ps.filter(p => p.superior_id && bloqs.has(p.superior_id) && !foraDoQuadro(p));
+  const lidBloq = [...new Set(orfaos.map(p => p.superior_id))]
+    .map(id => ({id, nome: bloqs.get(id), motivo: semLider.get(id).motivo,
+                 n: orfaos.filter(x => x.superior_id === id).length}))
+    .sort((a,b) => b.n - a.n || a.nome.localeCompare(b.nome));
   $('main').innerHTML = `
     ${adm?`<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
       <h2 style="margin:0">Aguardando aprovação (${pend.length})</h2>${pend.length>1?'<button class="btn ok s" id="b-aprt">Aprovar todos como indicado</button>':''}</div>
@@ -2895,11 +2924,21 @@ async function vCad(){
       <div class="st"><div class="l">Com acesso ativo</div><div class="v">${cont('ativo')}</div></div>
       <div class="st"><div class="l">Sem acesso ainda</div><div class="v">${cont('sem_acesso')}</div></div>
       <div class="st"><div class="l">Sem hora base (RH)</div><div class="v">${ps.filter(p=>p.no_quark&&!p.hora_base).length}</div></div>
-      <div class="st"><div class="l">Ativos sem superior</div><div class="v ${ps.filter(p=>p.status==='ativo'&&p.papel==='colaborador'&&!p.superior_id).length?'plus':''}">${ps.filter(p=>p.status==='ativo'&&p.papel==='colaborador'&&!p.superior_id).length}</div><div class="l">nenhum líder vê essas pessoas</div></div>
+      <div class="st"><div class="l">Ativos sem superior</div><div class="v ${ps.filter(p=>p.status==='ativo'&&p.papel==='colaborador'&&!p.superior_id&&!foraDoQuadro(p)).length?'plus':''}">${ps.filter(p=>p.status==='ativo'&&p.papel==='colaborador'&&!p.superior_id&&!foraDoQuadro(p)).length}</div><div class="l">nenhum líder vê essas pessoas</div></div>
+      <div class="st"><div class="l">Equipe sem líder no quadro</div><div class="v ${orfaos.length?'plus':''}">${orfaos.length}</div><div class="l">o líder saiu ou está bloqueado</div></div>
+      <div class="st"><div class="l">Desligados</div><div class="v">${saiu.length}</div><div class="l">fora do quadro</div></div>
     </div>
+    ${lidBloq.length?`<div class="card">
+      <h2 style="margin:0 0 4px">Líder fora do quadro com equipe</h2>
+      <p class="sub" style="margin:0 0 10px">Desligar ou bloquear <b>não remaneja a equipe</b>. Enquanto estiver assim, ninguém vê nem autoriza a HE dessas pessoas.
+        Use o botão para filtrar a lista na equipe dele, marque todo mundo e troque o superior em <b>Aplicar aos selecionados</b>.</p>
+      ${lidBloq.map(l=>`<div class="pend"><b>${esc(l.nome)}</b> <span class="tag t-no">${esc(l.motivo)}</span>
+        <div class="sub">${l.n} pessoa${l.n===1?'':'s'} ainda apontando para ${l.n===1?'ele':'ele'} como superior imediato</div>
+        <div class="a"><button class="btn p s" data-orf="${l.id}">Ver ${l.n===1?'essa pessoa':`essas ${l.n} pessoas`}</button></div></div>`).join('')}
+    </div>`:''}
     <div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;align-items:center;margin-bottom:8px">
       <h2 style="margin:0">Pessoas</h2>
-      <div style="display:flex;gap:6px;flex-wrap:wrap">${adm?'<button class="btn p s" id="b-conv-ad">+ Convidar</button><button class="btn s" id="b-lote">Convites em lote</button><button class="btn s" id="b-nova">+ Pessoa fora do ponto</button>':''}</div></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">${saiu.length?`<button class="btn s" id="b-saiu">${S.verSaiu?'Ocultar':'Mostrar'} quem saiu (${saiu.length})</button>`:''}${adm?'<button class="btn p s" id="b-conv-ad">+ Convidar</button><button class="btn s" id="b-lote">Convites em lote</button><button class="btn s" id="b-nova">+ Pessoa fora do ponto</button>':''}</div></div>
       ${barraFiltro(baseCad)}
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
         <input class="in" id="busca" placeholder="Buscar nome" style="flex:2 1 220px;margin:0">
@@ -2920,7 +2959,8 @@ async function vCad(){
           <td class="l">${esc(p.nome)}<div class="sub">código ${p.codigo} · ${esc(p.cargo||p.empresa||'')}${p.matricula?' · mat. '+esc(p.matricula):''}</div></td>
           <td class="l">${p.setor?esc(p.setor):'<span class="tag t-wait">classificar</span>'}</td>
           <td class="l w">${p.papel==='colaborador'&&p.status!=='ativo'?'—':`<span class="${p.status==='ativo'?'':'muted'}">${PAPEL[p.papel]||'—'}${p.acesso_rh?' <span class="tag t-sa">RH</span>':''}</span>`}</td><td class="l w">${esc(p.superior||'—')}</td>
-          <td class="l"><span class="tag ${p.status==='ativo'?'t-ok':p.status==='bloqueado'?'t-no':p.convite_pendente?'t-wait':'t-gray'}">${p.status==='sem_acesso'?(p.convite_pendente?'convite enviado':'sem acesso'):p.status}</span></td>
+          <td class="l">${foraDoQuadro(p)?`<span class="tag t-no">saiu em ${dataBR(p.desligado_em)}</span>`
+            :`<span class="tag ${p.status==='ativo'?'t-ok':p.status==='bloqueado'?'t-no':p.convite_pendente?'t-wait':'t-gray'}">${p.status==='sem_acesso'?(p.convite_pendente?'convite enviado':'sem acesso'):p.status}</span>${p.desligado_em?`<div class="sub">sai em ${dataBR(p.desligado_em)}</div>`:''}`}</td>
           <td>${p.hora_base?brl(+p.hora_base):'—'}<div class="sub">${p.hora_base_sa?'sobreaviso '+brl(+p.hora_base_sa):''}</div></td>
           <td><button class="btn s" data-ed="${p.id}">Editar</button></td></tr>`).join('')}</tbody></table></div>
     </div>`;
@@ -2943,6 +2983,11 @@ async function vCad(){
   $('f-sup').onchange = () => { S.fSup = $('f-sup').value; vCad(); };
   $('f-pap').onchange = () => { S.fPap = $('f-pap').value; vCad(); };
   if ($('f-limpa')) $('f-limpa').onclick = () => { S.fSet = S.fSup = S.fPap = ''; vCad(); };
+  if ($('b-saiu')) $('b-saiu').onclick = () => { S.verSaiu = !S.verSaiu; S.fSup = ''; vCad(); };
+  /* filtra pelo superior bloqueado, limpando os outros filtros para a equipe caber inteira */
+  document.querySelectorAll('[data-orf]').forEach(b => b.onclick = () => {
+    S.fSup = b.dataset.orf; S.fSet = ''; S.fPap = ''; S.busca = ''; vCad();
+    const t = $('t-pes'); if (t) t.scrollIntoView({block:'nearest'}); });
   if (adm) {
     const marcados = () => [...document.querySelectorAll('input.sel:checked')].map(i => i.value);
     const atualizar = () => { const n = marcados().length;
@@ -3105,12 +3150,41 @@ function editar(p, opSup, opPap, adm){
         na planilha do RH são os <b>supervisores</b>. Quem está na escala da <b>oficina</b> já ganha as 24h pela regional, sem precisar desta marca.
         Mudar aqui <b>não reescreve</b> os dias já apurados: use <i>Voltar para a regra</i> na aba Sobreaviso para refazer um período.</div></div></label>
     <button class="btn p w" id="e-ok">Salvar</button>
-    ${adm&&p.status==='sem_acesso'?'<button class="btn ok w" id="e-conv">Gerar convite para esta pessoa</button>':''}
+    ${adm&&p.status==='sem_acesso'&&!p.desligado_em?'<button class="btn ok w" id="e-conv">Gerar convite para esta pessoa</button>':''}
+    ${adm&&p.papel!=='admin'?`<div style="border-top:1px solid var(--rule);margin-top:14px;padding-top:12px">
+      <label>Desligamento</label>
+      ${p.desligado_em
+        ? `<p class="sub" style="margin:0 0 8px"><b>${foraDoQuadro(p)?'Fora do quadro desde':'Sai do quadro em'} ${dataBR(p.desligado_em)}.</b>
+            ${foraDoQuadro(p)?'Não entra mais no painel, saiu dos seus grupos e sai das listagens a partir do mês seguinte.':'Aviso prévio registrado: até lá nada muda.'}
+            O histórico fica inteiro.</p>
+           <button class="btn s" id="e-volta">Desfazer o desligamento</button>`
+        : `<p class="sub" style="margin:0 0 8px">Último dia no quadro. A pessoa continua aparecendo no mês do desligamento — é onde você fecha as horas dela — e some das listagens no mês seguinte. Sai dos grupos sozinha. O acesso cai junto, sem precisar bloquear.</p>
+           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+             <input class="in" type="date" id="e-dlg" max="2099-12-31" style="flex:1 1 160px;margin:0" value="${hojeISO()}">
+             <button class="btn no s" id="e-dlg-ok">Registrar desligamento</button></div>`}
+    </div>`:''}
     ${adm&&p.papel!=='admin'?`<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
       ${p.status!=='sem_acesso'?'<button class="btn s" data-ac="resetar">Resetar PIN</button>':''}
       ${p.status==='bloqueado'?'<button class="btn s" data-ac="desbloquear">Desbloquear</button>':'<button class="btn no s" data-ac="bloquear">Bloquear acesso</button>'}</div>`:''}
     <div id="e-m"></div>`);
   if ($('e-conv')) $('e-conv').onclick = () => convidar(p);
+  const desligar = async (data) => {
+    try { await rpc('he_admin_desligar', {p_token:S.token, p_pessoa:p.id, p_data:data});
+      fecharModal(); S.pessoas = null; carregar(); } catch(e){ msg('e-m', e.message); }
+  };
+  if ($('e-volta')) $('e-volta').onclick = () => {
+    if (confirm(`Desfazer o desligamento de ${p.nome}?\n\nEla volta para as listagens, para os seus grupos e recupera o acesso que tinha.`))
+      desligar(null); };
+  if ($('e-dlg-ok')) $('e-dlg-ok').onclick = () => {
+    const d = $('e-dlg').value;
+    if (!d) return msg('e-m', 'Informe o último dia no quadro.');
+    /* mesma conversa do bloquear: desligar não remaneja a equipe */
+    const sob = (S.pessoas||[]).filter(x => x.superior_id === p.id && !foraDoQuadro(x)).length;
+    if (!confirm(`Registrar ${dataBR(d)} como último dia de ${p.nome} no quadro?`
+      + (sob ? `\n\nATENÇÃO: ${p.nome.split(' ')[0]} é superior imediato de ${sob} pessoa${sob===1?'':'s'}. `
+             + `Desligar NÃO remaneja a equipe — troque o superior ${sob===1?'dela':'delas'} na lista de Pessoas, `
+             + `senão ninguém vê nem autoriza a HE ${sob===1?'dela':'delas'}.` : ''))) return;
+    desligar(d); };
   $('e-ok').onclick = async () => {
     const hb = $('e-hb').value.trim().replace(',', '.');
     const hbsa = $('e-hbsa').value.trim().replace(',', '.');
@@ -3127,7 +3201,15 @@ function editar(p, opSup, opPap, adm){
       fecharModal(); S.pessoas = null; carregar(); } catch(e){ msg('e-m', e.message); }
   };
   document.querySelectorAll('[data-ac]').forEach(b => b.onclick = async () => {
-    if (!confirm('Confirmar: ' + b.textContent + '?')) return;
+    /* Bloquear nao remaneja a equipe (ver vCad): avisa antes, porque depois o
+       lider some do menu de superiores e a equipe fica sem quem autorize a HE. */
+    const sob = b.dataset.ac === 'bloquear' ? (S.pessoas||[]).filter(x => x.superior_id === p.id).length : 0;
+    if (!confirm(sob
+      ? `${p.nome} é superior imediato de ${sob} pessoa${sob===1?'':'s'}.\n\n`
+        + `Bloquear corta o acesso mas NÃO remaneja a equipe: enquanto ${sob===1?'ela continuar apontando':'elas continuarem apontando'} `
+        + `para ${p.nome.split(' ')[0]}, ninguém vê nem autoriza a HE ${sob===1?'dela':'delas'}. `
+        + `Troque o superior ${sob===1?'dela':'delas'} na lista de Pessoas.\n\nBloquear o acesso mesmo assim?`
+      : 'Confirmar: ' + b.textContent + '?')) return;
     try { await rpc('he_admin_acesso', {p_token:S.token, p_pessoa:p.id, p_acao:b.dataset.ac}); fecharModal(); S.pessoas = null; carregar(); }
     catch(e){ msg('e-m', e.message); }
   });
