@@ -455,10 +455,14 @@ const CHEFIA = [...LIDER, 'diretor'];
 
 /* ── controle de revisão ──────────────────────────────────────────────────
    Mesma ideia da REV. de um projeto: a data e o que mudou, visivel no
-   cabecalho. Entrada nova vai SEMPRE no topo; REV e' a primeira.           */
+   cabecalho. Entrada nova vai SEMPRE no topo; REV e' a primeira.
+   A data e' a do DIA EM QUE A MUDANCA FOI PUBLICADA -- nunca uma data
+   futura. Duas revisoes no mesmo dia levam letra (2026.11.21, 2026.11.21b),
+   e a letra e' a mais nova. Avancar a data para "caber" uma segunda
+   revisao poe o painel anunciando uma versao que ainda nao existe.      */
 const REVISOES = [
-  ['2026.12.18', 'A folga gerada vira dias medindo cada jornada pela própria duração, em vez de dividir o total de todo mundo por 8h48. O card mostra os dias de cada jornada separados, e quem estiver sem jornada definida no mês aparece à parte em vez de sumir da conta'],
-  ['2026.12.17', 'O aviso de ponto atrasado acende mais cedo: em dia útil, passando de 12h sem carga nova, a linha "sincronizado" fica vermelha. Antes só acendia com 3 dias, e uma rotina que falhasse de manhã passava o dia inteiro sem marca nenhuma'],
+  ['2026.12.16c', 'A folga gerada vira dias medindo cada jornada pela própria duração, em vez de dividir o total de todo mundo por 8h48. O card mostra os dias de cada jornada separados, e quem estiver sem jornada definida no mês aparece à parte em vez de sumir da conta. Os textos de ajuda também deixaram de cravar número: os exemplos do sobreaviso usam a jornada de cada pessoa, e a hora base do sobreaviso passa a ser explicada como salário ÷ o divisor mensal da jornada (220 com 44h, 210 com 42h), com o aviso de que quem informa esse valor é o DP'],
+  ['2026.12.16b', 'O aviso de ponto atrasado acende mais cedo: em dia útil, passando de 12h sem carga nova, a linha "sincronizado" fica vermelha. Antes só acendia com 3 dias, e uma rotina que falhasse de manhã passava o dia inteiro sem marca nenhuma'],
   ['2026.12.16', 'Mandar grupo para outro líder: na aba Equipe, escolha um grupo e use "Mandar para…". Vai uma cópia, e cada um vê só a parte da própria equipe. A tela mostra antes quantas pessoas cada um enxergaria e não manda para quem não veria ninguém. A cópia se corrige sozinha: quem for desligado sai de todas elas de uma vez'],
   ['2026.12.15', 'Desligamento com data: quadro e acesso viram coisas separadas. Quem sai fecha o mês normalmente, some das listagens no mês seguinte, cai dos grupos sozinho e perde o acesso. Aviso quando um líder fora do quadro ainda tem equipe apontando para ele'],
   ['2026.12.11', 'Sobreaviso = disponibilidade da escala (14h ou 24h) menos a HE a descontar, com a conta de cada dia aberta na Conferência. Pendência que só espera o ponto chegar fica separada da que precisa do RH'],
@@ -1394,7 +1398,7 @@ function imprimir(p, dias, auts){
     .filter(Boolean).join(' · ');
   const sa = p.sa_min || 0;
   const hb = p.hora_base != null ? +p.hora_base : null;
-  const hbsa = p.hora_base_sa != null ? +p.hora_base_sa : null;   /* sobreaviso tem base própria: salário/220, sem periculosidade */
+  const hbsa = p.hora_base_sa != null ? +p.hora_base_sa : null;   /* sobreaviso tem base própria: salário ÷ divisor mensal da jornada, sem periculosidade */
   const not = (p.noturna||0) + (p.hn||0);
   let fin = '';
   if (hb) {
@@ -1413,7 +1417,7 @@ function imprimir(p, dias, auts){
       </tbody></table>
       <p class="nota">Critério de compensação: ${nomeOrd}.</p>
       ${not?`<p class="nota">Adicional noturno: entre 22h e 5h, cada 52min30 trabalhados contam como 1 hora (art. 73, §1 da CLT). Por isso a coluna "Horas" mostra o tempo do ponto e o valor é calculado sobre a referência de ${hm(notRef(not))}, a 20% da hora base.</p>`:''}
-      ${sa?`<p class="nota">O sobreaviso usa hora base própria (salário ÷ 220), sem o adicional de periculosidade — Súmula 132, II do TST. As horas extras e o adicional noturno usam a hora base com periculosidade e insalubridade.</p>`:''}`;
+      ${sa?`<p class="nota">O sobreaviso usa hora base própria (salário ÷ o divisor mensal da jornada), sem o adicional de periculosidade — Súmula 132, II do TST. As horas extras e o adicional noturno usam a hora base com periculosidade e insalubridade.</p>`:''}`;
   }
   const mesCurto = new Date(S.mes+'-15').toLocaleDateString('pt-BR',{month:'2-digit',year:'numeric'});
   $('print').innerHTML = `<div class="rp">
@@ -1521,14 +1525,14 @@ function manualHTML(papel, rhFlag){
         <li><b>Sábado, domingo e feriado:</b> 24h para quem está na escala da <b>oficina</b> e para quem tem a marca de 24h no cadastro (na planilha do RH, os <b>supervisores</b>); 14h para os demais.</li></ul>
       <p>O que sai dessa disponibilidade é a <b>hora extra do próprio dia</b>, e isso depende do tipo de dia:</p>
       <ul><li><b>Dia útil:</b> a jornada normal já foi cumprida e já está fora da HE, então <b>toda a HE do dia desconta</b>.
-          Ex.: 5h20 de HE num dia útil de escala &rarr; 14h00 − 5h20 = <b>8h40</b> de sobreaviso. Ter jornada de 8h48 não muda isso.</li>
+          Ex.: 5h20 de HE num dia útil de escala &rarr; 14h00 − 5h20 = <b>8h40</b> de sobreaviso. A duração da jornada não muda isso.</li>
         <li><b>Sábado, domingo e feriado:</b> não há jornada a cumprir, então as <b>primeiras horas equivalentes à jornada</b> ficam preservadas como <b>plantão</b> e só o que passa delas desconta.
-          Ex.: plantão de 8h45 num sábado, com jornada de 8h48 &rarr; desconto zero, <b>14h00</b> de sobreaviso. Já 10h de trabalho &rarr; 14h00 − 1h12 = <b>12h48</b>.</li></ul>
+          A franquia é a jornada <b>daquela pessoa</b>, não um número fixo: quem é de 9h00 preserva 9h00. Ex.: com jornada de <b>8h24</b> (a de 42h semanais, desde 16/12/2026), um plantão de 8h20 num sábado &rarr; desconto zero, <b>14h00</b> de sobreaviso. Já 10h de trabalho &rarr; 10h00 − 8h24 = 1h36 a descontar &rarr; 14h00 − 1h36 = <b>12h24</b>.</li></ul>
       <p>O saldo nunca fica negativo, e a conta de cada dia aparece aberta na <b>Conferência do sobreaviso</b> (aba Sobreaviso e demonstrativo impresso):
         disponibilidade, tipo de dia, jornada usada, HE da data, HE a descontar e horas restantes.</p>
       <p>Quando falta informação para fechar a conta — a disponibilidade não está informada, ou é fim de semana e a pessoa não tem jornada conhecida —
         o dia fica <b>pendente</b> e <b>não entra em nenhum total</b>, nem no fechamento do RH. O painel não escolhe 14h no seu lugar: quem informa é o RH.</p>
-      <ul><li>As horas de sobreaviso <b>sem trabalho</b> são pagas a <b>1/3 da hora</b> (art. 244, §2 da CLT). Essa hora é o <b>salário ÷ 220 sem o adicional de periculosidade</b>: durante o sobreaviso a pessoa não está em condição de risco (Súmula 132, II do TST), então a base é menor do que a da hora extra.</li>
+      <ul><li>As horas de sobreaviso <b>sem trabalho</b> são pagas a <b>1/3 da hora</b> (art. 244, §2 da CLT). Essa hora é o <b>salário ÷ o divisor mensal da jornada, sem o adicional de periculosidade</b>: durante o sobreaviso a pessoa não está em condição de risco (Súmula 132, II do TST), então a base é menor do que a da hora extra. O divisor acompanha a carga semanal — <b>220</b> com 44h, <b>210</b> com as 42h que passaram a valer em <b>16/12/2026</b>. O painel <b>não calcula</b> esse valor: quem informa é o DP, no cadastro da pessoa.</li>
         <li>Se for <b>acionado</b>, o tempo trabalhado vira <b>hora extra</b> do dia da escala e deixa de contar como sobreaviso. Ao terminar, volta a ser sobreaviso até as 07:30.</li>
         <li>No dia seguinte a um acionamento, a jornada fica <b>abonada até 11h depois</b> do fim do acionamento (descanso obrigatório).</li>
         <li>As horas de acionamento aparecem separadas: ${T('Acionamento de sobreaviso 00:11–05:56','t-sa')}.</li></ul>`),
@@ -1970,7 +1974,7 @@ async function vSobreaviso(){
       <div id="esc-up"></div></div>` : ''}
     <div class="card"><h2>Escala de sobreaviso</h2>
       <div class="expl">Marque os <b>dias</b> de escala de cada pessoa. A noite de um dia vai das 17:30 até as 07:30 do dia seguinte
-        (ex.: marcar a segunda cobre de segunda 17:30 a terça 07:30). Fora do trabalho, essas horas valem 1/3 da hora base do sobreaviso (salário ÷ 220, sem periculosidade).
+        (ex.: marcar a segunda cobre de segunda 17:30 a terça 07:30). Fora do trabalho, essas horas valem 1/3 da hora base do sobreaviso (salário ÷ o divisor mensal da jornada, sem periculosidade).
         Quando houver batida dentro da noite, o app sugere registrar o <b>acionamento</b> no detalhe da pessoa (aba Equipe).</div>
       <div class="sa-bar">
         <input class="in" id="sa-q" placeholder="Buscar nome" style="flex:1 1 180px">
@@ -2125,7 +2129,7 @@ function vRH(){
     const p = rubricas(r, S.ordem), hb = r.hora_base, hbsa = r.hora_base_sa;
     const not = (r.noturna + r.hn), notR = notRef(not);   /* notR: hora noturna reduzida, art. 73, §1 */
     /* duas bases, como a folha: HE/noturno pela hora_base (com periculosidade),
-       sobreaviso pela hora_base_sa (salário/220, sem periculosidade — Súmula 132, II do TST).
+       sobreaviso pela hora_base_sa (salário ÷ divisor mensal da jornada, sem periculosidade — Súmula 132, II do TST).
        O noturno incide sobre a REFERÊNCIA (52min30 = 1h), não sobre a hora do ponto. */
     const val = hb ? {
       he50: p.he50/60*hb*fat50(), he75: p.he75/60*hb*1.75, he100: p.he100/60*hb*2.0, not: notR/60*hb*0.2,
@@ -2196,7 +2200,7 @@ function vRH(){
       <p class="sub" style="margin-top:4px">Sobreaviso = <b>disponibilidade</b> prevista na escala do dia (14h ou 24h) <b>menos a HE a descontar</b> — em dia útil a HE inteira,
         em sábado, domingo e feriado só o que passa da jornada (as primeiras horas ficam preservadas como plantão). A conta de cada dia está aberta na aba <b>Sobreaviso</b>
         e no demonstrativo impresso. Dia de escala <b>a apurar</b> é dia em que falta informação para fechar a conta: não está nesta coluna nem no total, e aparece avisado.
-        Essas horas são pagas a <b>1/3 da hora base do sobreaviso</b>, que é <b>salário ÷ 220 sem o adicional de periculosidade</b> (Súmula 132, II do TST: nas horas de sobreaviso a pessoa não está em condição de risco). É base diferente da da HE, que leva periculosidade e insalubridade. As horas de acionamento já estão nas colunas de HE e são pagas pela base da HE ("acion." mostra quanto da folga gerada veio delas; o CSV traz o detalhe por faixa).</p>
+        Essas horas são pagas a <b>1/3 da hora base do sobreaviso</b>, que é <b>salário ÷ o divisor mensal da jornada, sem o adicional de periculosidade</b> (220 com 44h semanais, 210 com as 42h de 16/12/2026; Súmula 132, II do TST: nas horas de sobreaviso a pessoa não está em condição de risco). É base diferente da da HE, que leva periculosidade e insalubridade. As horas de acionamento já estão nas colunas de HE e são pagas pela base da HE ("acion." mostra quanto da folga gerada veio delas; o CSV traz o detalhe por faixa).</p>
       <p class="sub" style="margin-top:4px">Noturno = horas noturnas da jornada + noturnas dentro da HE (coluna H.N. do Quark). A coluna mostra as horas do ponto e, embaixo, a <b>referência</b>: entre 22h e 5h cada <b>52min30</b> trabalhados contam como 1 hora (art. 73, §1 da CLT), então as horas reais são multiplicadas por 60 ÷ 52,5 (+14,29%) e o <b>adicional de 20% incide sobre essa referência</b> — é assim que a folha calcula (conferido ao minuto no espelho de out/2026: 1h03 → 1,12; 6h07 → 6,59). Atrasos além do saldo de HE são desconto comum de folha e não entram aqui.</p>
     </div>`;
   document.querySelectorAll('tr[data-r]').forEach(tr => tr.onclick = () => detalhe(calc[+tr.dataset.r]));
@@ -3262,7 +3266,7 @@ function editar(p, opSup, opPap, adm){
     <div class="row"><div><label>Matrícula</label><input class="in" id="e-mat" value="${esc(p.matricula||'')}"></div>
       <div><label>Hora base (R$)</label><input class="in" id="e-hb" inputmode="decimal" value="${p.hora_base??''}" placeholder="25,00"></div></div>
     <div><label>Hora base do sobreaviso (R$)</label><input class="in" id="e-hbsa" inputmode="decimal" value="${p.hora_base_sa??''}" placeholder="18,00">
-      <div class="sub" style="margin:-6px 0 10px">Salário ÷ 220, <b>sem</b> o adicional de periculosidade (Súmula 132, II do TST). O painel aplica o 1/3 em cima disso. A hora base de cima, com periculosidade e insalubridade, continua valendo para hora extra, adicional noturno e acionamento.</div></div>
+      <div class="sub" style="margin:-6px 0 10px">Salário ÷ o divisor mensal da jornada — <b>220</b> com 44h semanais, <b>210</b> com as 42h que passaram a valer em 16/12/2026 — <b>sem</b> o adicional de periculosidade (Súmula 132, II do TST). Este campo é digitado pelo DP: o painel não recalcula sozinho quando a jornada muda. O painel aplica o 1/3 em cima disso. A hora base de cima, com periculosidade e insalubridade, continua valendo para hora extra, adicional noturno e acionamento.</div></div>
     <label class="gopt"><input type="checkbox" id="e-sa24" ${p.sa_24h?'checked':''}><div><b>24h de sobreaviso em sábado, domingo e feriado</b>
       <div class="sub">Em <b>dia útil todo mundo tem 14h</b>; isto vale só para os dias sem jornada. Marque para quem o RH paga 24h —
         na planilha do RH são os <b>supervisores</b>. Quem está na escala da <b>oficina</b> já ganha as 24h pela regional, sem precisar desta marca.
