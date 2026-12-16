@@ -457,6 +457,7 @@ const CHEFIA = [...LIDER, 'diretor'];
    Mesma ideia da REV. de um projeto: a data e o que mudou, visivel no
    cabecalho. Entrada nova vai SEMPRE no topo; REV e' a primeira.           */
 const REVISOES = [
+  ['2026.12.18', 'A folga gerada vira dias medindo cada jornada pela própria duração, em vez de dividir o total de todo mundo por 8h48. O card mostra os dias de cada jornada separados, e quem estiver sem jornada definida no mês aparece à parte em vez de sumir da conta'],
   ['2026.12.17', 'O aviso de ponto atrasado acende mais cedo: em dia útil, passando de 12h sem carga nova, a linha "sincronizado" fica vermelha. Antes só acendia com 3 dias, e uma rotina que falhasse de manhã passava o dia inteiro sem marca nenhuma'],
   ['2026.12.16', 'Mandar grupo para outro líder: na aba Equipe, escolha um grupo e use "Mandar para…". Vai uma cópia, e cada um vê só a parte da própria equipe. A tela mostra antes quantas pessoas cada um enxergaria e não manda para quem não veria ninguém. A cópia se corrige sozinha: quem for desligado sai de todas elas de uma vez'],
   ['2026.12.15', 'Desligamento com data: quadro e acesso viram coisas separadas. Quem sai fecha o mês normalmente, some das listagens no mês seguinte, cai dos grupos sozinho e perde o acesso. Aviso quando um líder fora do quadro ainda tem equipe apontando para ele'],
@@ -983,6 +984,33 @@ function vEquipe(){
     ? porSetor(lista).map(([k,ps]) => cabGrupo('eq:'+k, 7, k, `${ps.length} pessoas · folga gerada ${hm(ps.reduce((s,r)=>s+r.normalizado,0))} · a tirar ${hm(ps.reduce((s,r)=>s+r.saldo,0))}`) + ps.map(r => linhaDoGrupo('eq:'+k, linhaEq(r))).join('')).join('')
     : lista.map(linhaEq).join('');
   const tot = k => alvo.reduce((s,r)=>s+(r[k]||0),0);
+  const n1 = v => v.toFixed(1).replace('.', ',');
+  /* Folga gerada em DIAS: uma regua por jornada, nunca uma media.
+     O card dividia o total de todo mundo por 528 e chamava de "dias de 8h48".
+     Nunca foi verdade: no mesmo total cabem jornadas de 8h00, 8h48, 9h00 e
+     11h00 -- e a de 8h48 virou 8h24 em 16/12/2026 (44h -> 42h semanais, rumo
+     as 40h no fim de 2027). Dividir a soma de todas por uma delas e media
+     disfarcada de numero cravado. Entao cada jornada e medida pela propria
+     duracao e os grupos sao somados.
+     O grupo e a jornada DA PESSOA no mes (jornada_min, da migracao _33), nao a
+     do dia em que a hora foi feita: 63% da folga de 11/2026 nasceu em dia SEM
+     jornada prevista -- sabado, domingo e feriado, em que o Quark escreve
+     FOLGA -- e agrupar por dia deixaria dois tercos sem divisor. E tambem a
+     leitura certa do card: a folga vai ser tirada em dia de trabalho da
+     pessoa, nao no sabado em que a hora foi feita.
+     Jornadas diferentes com a mesma duracao caem no mesmo grupo de proposito:
+     07:30-12:00 13:12-17:30 e 07:12-12:00 13:30-17:30 sao as duas 8h48, e e a
+     duracao que converte hora em dia de folga.
+     Quem esta sem jornada definida (empate na duracao mais frequente do mes)
+     aparece a parte em vez de sumir da conta -- falta de informacao nao vira
+     valor em silencio, mesmo principio do sobreaviso. */
+  const folgaPorJornada = () => {
+    const g = new Map();
+    alvo.forEach(r => { if (!(r.normalizado > 0)) return;
+      const k = r.jornada_min || 0, a = g.get(k) || {min:k, folga:0, pessoas:0};
+      a.folga += r.normalizado; a.pessoas++; g.set(k, a); });
+    return [...g.values()].sort((a, b) => b.folga - a.folga);
+  };
   const heFeitas = alvo.reduce((s,r)=>s+r.he50+r.he75+r.he100,0);
   const semAut = tot('dias_sem_aut'), aud = tot('aud_dias'), negados = tot('dias_negados');
   const selbar = `<div class="selbar">
@@ -1007,7 +1035,14 @@ function vEquipe(){
     <div class="kpis">
       <div class="st"><div class="l">Pessoas com HE no mês</div><div class="v">${alvo.filter(r=>r.normalizado>0).length}</div><div class="l">de ${alvo.length}${selEq.length?' selecionadas':''}</div></div>
       <div class="st"><div class="l">HE feitas (sem fator)</div><div class="v">${hm(heFeitas)}</div><div class="l">horas reais além da jornada</div></div>
-      <div class="st"><div class="l">Folga gerada</div><div class="v">${hm(tot('normalizado'))}</div><div class="l">≈ ${(tot('normalizado')/528).toFixed(1).replace('.',',')} dias de 8h48</div></div>
+      ${(() => {
+        const gj = folgaPorJornada(), comJ = gj.filter(x => x.min > 0), semJ = gj.find(x => !x.min);
+        const dias = comJ.reduce((s, x) => s + x.folga / x.min, 0);
+        return `<div class="st"><div class="l">Folga gerada</div><div class="v">${hm(tot('normalizado'))}</div>
+          ${comJ.length ? `<div class="l">≈ ${n1(dias)} dias de folga${comJ.length > 1 ? '' : ` de ${hm(comJ[0].min)}`}</div>` : ''}
+          ${comJ.length > 1 ? `<div class="l">${comJ.map(x => `${hm(x.min)}: ${n1(x.folga / x.min)}`).join(' · ')}</div>` : ''}
+          ${semJ ? `<div class="l">+ ${hm(semJ.folga)} de ${semJ.pessoas} pessoa${semJ.pessoas > 1 ? 's' : ''} sem jornada definida no mês</div>` : ''}</div>`;
+      })()}
       <div class="st"><div class="l">Folga ainda a tirar</div><div class="v plus">${hm(tot('saldo'))}</div></div>
       <div class="st"><div class="l">Dias com HE sem autorização</div><div class="v ${semAut?'plus':''}">${semAut}</div>${aud?`<div class="l">+ ${aud} dia${aud>1?'s':''} para auditar no Quark</div>`:''}${negados?`<div class="l">+ ${negados} já decidido${negados>1?'s':''} como HE não autorizada</div>`:''}</div>
     </div>
