@@ -461,6 +461,7 @@ const CHEFIA = [...LIDER, 'diretor'];
    e a letra e' a mais nova. Avancar a data para "caber" uma segunda
    revisao poe o painel anunciando uma versao que ainda nao existe.      */
 const REVISOES = [
+  ['2026.12.17', 'Feriado que cai em dia útil deixa de valer 24h de sobreaviso e passa a valer 14h, como qualquer dia útil — é o valor que a planilha do planejamento aplica. O desconto não mudou: no feriado as primeiras horas equivalentes à jornada seguem preservadas como plantão. Setembro entrou na aba Sobreaviso e as pendências de disponibilidade de outubro a dezembro foram resolvidas pela escala do planejamento'],
   ['2026.12.16c', 'A folga gerada vira dias medindo cada jornada pela própria duração, em vez de dividir o total de todo mundo por 8h48. O card mostra os dias de cada jornada separados, e quem estiver sem jornada definida no mês aparece à parte em vez de sumir da conta. Os textos de ajuda também deixaram de cravar número: os exemplos do sobreaviso usam a jornada de cada pessoa, e a hora base do sobreaviso passa a ser explicada como salário ÷ o divisor mensal da jornada (220 com 44h, 210 com 42h), com o aviso de que quem informa esse valor é o DP'],
   ['2026.12.16b', 'O aviso de ponto atrasado acende mais cedo: em dia útil, passando de 12h sem carga nova, a linha "sincronizado" fica vermelha. Antes só acendia com 3 dias, e uma rotina que falhasse de manhã passava o dia inteiro sem marca nenhuma'],
   ['2026.12.16', 'Mandar grupo para outro líder: na aba Equipe, escolha um grupo e use "Mandar para…". Vai uma cópia, e cada um vê só a parte da própria equipe. A tela mostra antes quantas pessoas cada um enxergaria e não manda para quem não veria ninguém. A cópia se corrige sozinha: quem for desligado sai de todas elas de uma vez'],
@@ -1522,7 +1523,8 @@ function manualHTML(papel, rhFlag){
       <p>Cada dia de escala tem uma <b>disponibilidade</b>: a quantidade de horas de sobreaviso previstas no dia, <b>antes</b> do desconto da hora extra.
         São <b>14h</b> ou <b>24h</b>, e o painel mostra qual é em cada dia da grade da aba Sobreaviso.</p>
       <ul><li><b>Dia útil:</b> 14h para todo mundo.</li>
-        <li><b>Sábado, domingo e feriado:</b> 24h para quem está na escala da <b>oficina</b> e para quem tem a marca de 24h no cadastro (na planilha do RH, os <b>supervisores</b>); 14h para os demais.</li></ul>
+        <li><b>Sábado e domingo:</b> 24h para quem está na escala da <b>oficina</b> e para quem tem a marca de 24h no cadastro (na planilha do planejamento, os <b>supervisores</b>); 14h para os demais.</li>
+        <li><b>Feriado que cai em dia útil:</b> 14h, como qualquer dia útil. É o valor que a planilha do planejamento aplica — conferido em 38.933 linhas de 11/2023 a 12/2026, sem uma exceção. Não confunda com o <b>desconto</b> logo abaixo, em que o feriado continua contando como dia sem jornada a cumprir.</li></ul>
       <p>O que sai dessa disponibilidade é a <b>hora extra do próprio dia</b>, e isso depende do tipo de dia:</p>
       <ul><li><b>Dia útil:</b> a jornada normal já foi cumprida e já está fora da HE, então <b>toda a HE do dia desconta</b>.
           Ex.: 5h20 de HE num dia útil de escala &rarr; 14h00 − 5h20 = <b>8h40</b> de sobreaviso. A duração da jornada não muda isso.</li>
@@ -1994,7 +1996,7 @@ async function vSobreaviso(){
       </div>` : ''}
       <div class="sub" style="margin:6px 0 10px"><b>14</b> / <b>24</b> = horas de sobreaviso previstas no dia, antes do desconto da HE ·
         <b>?</b> = disponibilidade ainda não informada · fundo escuro = dia de escala. A regra dá <b>14h</b> em dia útil para todo mundo e
-        <b>24h</b> em sábado, domingo e feriado para quem está na oficina ou tem o cadastro de 24h. Passe o mouse para ver a origem.</div>
+        <b>24h</b> em sábado e domingo para quem está na oficina ou tem o cadastro de 24h — feriado em dia útil paga 14h. Passe o mouse para ver a origem.</div>
       <div class="sa-wrap"><table class="sa-t">
         <thead><tr><th class="nm"><input type="checkbox" id="sa-all" title="Selecionar todos da lista"> Nome</th>
           ${Array.from({length:nd},(_,k)=>k+1).map(i=>`<th class="${[0,6].includes(dow(i))?'fds':''}">${i}<br>${DIA[dow(i)][0].toUpperCase()}</th>`).join('')}</tr></thead>
@@ -2024,7 +2026,7 @@ async function vSobreaviso(){
       ${pendPonto.length ? `<div class="sub" style="margin-top:10px">Além desses, <b>${pendPonto.length} dia(s) de escala</b>
         ainda não têm ponto do Quark (a carga vai até <b>${pendPonto.map(c=>c.data).sort().slice(-1)[0].split('-').reverse().join('/')}</b> nos dias já fechados).
         Também estão fora dos totais, mas <b>não há nada a fazer</b>: a disponibilidade é apurada sozinha quando o ponto chega —
-        inclusive as 24h de sábado, domingo e feriado, que dependem da data já ser conhecida como feriado.
+        inclusive as 24h de sábado e domingo. A apuração só mexe em dia que <b>já tem ponto</b>, de propósito: sem essa guarda o fim de semana de quem a regra daria 24h ficaria preso em 14h.
         <details style="margin-top:6px"><summary style="cursor:pointer">Ver esses ${pendPonto.length} dia(s)</summary>
           <div style="overflow-x:auto;margin-top:8px">${saTabela(pendPonto, {nome:true})}</div></details></div>` : ''}
       <details style="margin-top:12px"><summary style="cursor:pointer;font-size:13px">Ver a conta de todos os ${conf.length} dia(s) de escala do mês</summary>
@@ -3267,8 +3269,8 @@ function editar(p, opSup, opPap, adm){
       <div><label>Hora base (R$)</label><input class="in" id="e-hb" inputmode="decimal" value="${p.hora_base??''}" placeholder="25,00"></div></div>
     <div><label>Hora base do sobreaviso (R$)</label><input class="in" id="e-hbsa" inputmode="decimal" value="${p.hora_base_sa??''}" placeholder="18,00">
       <div class="sub" style="margin:-6px 0 10px">Salário ÷ o divisor mensal da jornada — <b>220</b> com 44h semanais, <b>210</b> com as 42h que passaram a valer em 16/12/2026 — <b>sem</b> o adicional de periculosidade (Súmula 132, II do TST). Este campo é digitado pelo DP: o painel não recalcula sozinho quando a jornada muda. O painel aplica o 1/3 em cima disso. A hora base de cima, com periculosidade e insalubridade, continua valendo para hora extra, adicional noturno e acionamento.</div></div>
-    <label class="gopt"><input type="checkbox" id="e-sa24" ${p.sa_24h?'checked':''}><div><b>24h de sobreaviso em sábado, domingo e feriado</b>
-      <div class="sub">Em <b>dia útil todo mundo tem 14h</b>; isto vale só para os dias sem jornada. Marque para quem o RH paga 24h —
+    <label class="gopt"><input type="checkbox" id="e-sa24" ${p.sa_24h?'checked':''}><div><b>24h de sobreaviso em sábado e domingo</b>
+      <div class="sub">Em <b>dia útil todo mundo tem 14h</b>, <b>feriado incluído</b>; isto vale só para sábado e domingo. Marque para quem o RH paga 24h —
         na planilha do RH são os <b>supervisores</b>. Quem está na escala da <b>oficina</b> já ganha as 24h pela regional, sem precisar desta marca.
         Mudar aqui <b>não reescreve</b> os dias já apurados: use <i>Voltar para a regra</i> na aba Sobreaviso para refazer um período.</div></div></label>
     <button class="btn p w" id="e-ok">Salvar</button>
